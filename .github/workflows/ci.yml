@@ -53,6 +53,13 @@ jobs:
       - name: Run clippy
         run: cargo clippy --all-targets -- -D warnings
 
+      - name: Run the tear property tests
+        # tear-pbt properties are ordinary cargo tests (pr profile: 100
+        # seeded cases per property, shrunk on failure with a replay
+        # token). This step names the gate explicitly; the full suite
+        # below runs them again as part of `cargo test`.
+        run: cargo test --test property_version --test property_config
+
       - name: Run the tests
         run: cargo test
 

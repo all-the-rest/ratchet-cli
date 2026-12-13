@@ -2,8 +2,8 @@
   "version": 1,
   "rules": {
     "dependency-count": {
-      "value": 8,
-      "reason": "the self-update needs an HTTPS client and a SHA-256 implementation"
+      "value": 9,
+      "reason": "dev-only tear-pbt property tests (tests/property_version.rs); not linked into the binary"
     },
     "gates-untouched": {
       "value": 0
