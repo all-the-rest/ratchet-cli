@@ -1445,3 +1445,41 @@ impl ActionKind {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Direction;
+    use tear_pbt::prelude::*;
+
+    /// The verdict names the spec: no baseline misses, a count past a
+    /// ceiling is over its baseline, a count under a floor is under it,
+    /// and a count equal to the baseline respects it in both directions.
+    #[tear_pbt::test]
+    fn count_status_names_the_verdict_for_every_direction() {
+        property(
+            (
+                gens::constant_from([Direction::Ceiling, Direction::Floor]),
+                gens::i64_range(-3..=9),
+                gens::option(gens::i64_range(-3..=9)),
+            ),
+            |cx, (direction, count, baseline)| {
+                let got = count_status(direction, count, baseline);
+                cx.collect(got.as_str());
+                let want = match baseline {
+                    None => RuleStatus::MissingBaseline,
+                    Some(value) => match direction {
+                        Direction::Ceiling if count > value => RuleStatus::OverBaseline,
+                        Direction::Floor if count < value => RuleStatus::UnderFloor,
+                        _ => RuleStatus::Ok,
+                    },
+                };
+                prop_assert_eq!(got, want);
+                if baseline == Some(count) {
+                    prop_assert_eq!(got, RuleStatus::Ok);
+                }
+            },
+        )
+        .check();
+    }
+}

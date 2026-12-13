@@ -29,3 +29,8 @@ serde_json = "1"
 # binary.  The hash is the RustCrypto implementation of SHA-256.
 sha2 = "0.11"
 ureq = { version = "3", default-features = false, features = ["rustls"] }
+
+[dev-dependencies]
+# Property-based tests with tear-pbt: dev-only, never shipped in the binary.
+# Pinned by revision because tear-pbt is not published on crates.io.
+tear-pbt = { git = "https://github.com/anomalyco/tear", rev = "75c3f47dec1b02584140ee106148832420140ce3" }
