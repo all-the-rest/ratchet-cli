@@ -238,8 +238,7 @@ impl Tier {
 }
 
 /// How the count of a rule is produced.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(untagged)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Counter {
     /// An argv array; no shell is involved.
     Command {
@@ -253,13 +252,10 @@ pub enum Counter {
         /// The file, relative to the repository root.
         file: String,
         /// A dotted path into the JSON document.
-        #[serde(skip_serializing_if = "Option::is_none")]
         path: Option<String>,
         /// The generator that refreshes the artifact before it is counted.
-        #[serde(skip_serializing_if = "Option::is_none")]
         generate: Option<Vec<String>>,
         /// The argument the generator writes its output to.
-        #[serde(skip_serializing_if = "Option::is_none")]
         output_arg: Option<String>,
     },
     /// A findings registry; the count is the number of the findings that
@@ -268,11 +264,9 @@ pub enum Counter {
         /// The registry file, relative to the repository root.
         registry: String,
         /// The levels that count; every level counts without the list.
-        #[serde(skip_serializing_if = "Option::is_none")]
         severities: Option<Vec<Severity>>,
         /// The statuses that count; the counting statuses count without the
         /// list.
-        #[serde(skip_serializing_if = "Option::is_none")]
         statuses: Option<Vec<Status>>,
     },
     /// A built-in repository check (SPEC 3.8). The processes are shipped with
@@ -283,7 +277,6 @@ pub enum Counter {
         agent_rule: AgentRule,
         /// The epoch of a counting window, `YYYY-MM-DD`; only read by the
         /// rules that count history.
-        #[serde(skip_serializing_if = "Option::is_none")]
         since: Option<String>,
     },
     /// The findings of a GitHub repository; the count is the number of the
@@ -298,13 +291,118 @@ pub enum Counter {
         /// The severity of an issue without a severity label.
         default_severity: Severity,
         /// The levels that count; every level counts without the list.
-        #[serde(skip_serializing_if = "Option::is_none")]
         severities: Option<Vec<Severity>>,
         /// The statuses that count; the counting statuses count without the
         /// list.
-        #[serde(skip_serializing_if = "Option::is_none")]
         statuses: Option<Vec<Status>>,
     },
+}
+
+/// The serialized shape of a counter: the shape the parser accepts.
+///
+/// A counter serializes only so the resolved config (`--debug`) can be
+/// printed — and read back. The flat derive shape for `Issues` was not
+/// the parser's (SPEC 13 nests the repository settings under `issues`),
+/// so the shapes are spelled out here; a round-trip property in
+/// `tests/property_config.rs` pins them.
+#[derive(Serialize)]
+#[serde(untagged)]
+enum CounterShape<'a> {
+    Command {
+        command: &'a [String],
+    },
+    FileMetrics {
+        file_metrics: &'a FileMetrics,
+    },
+    File {
+        file: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        path: &'a Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        generate: &'a Option<Vec<String>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        output_arg: &'a Option<String>,
+    },
+    Registry {
+        registry: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        severities: &'a Option<Vec<Severity>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        statuses: &'a Option<Vec<Status>>,
+    },
+    AgentRule {
+        agent_rule: AgentRule,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        since: &'a Option<String>,
+    },
+    Issues {
+        issues: IssuesShape<'a>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        severities: &'a Option<Vec<Severity>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        statuses: &'a Option<Vec<Status>>,
+    },
+}
+
+/// The repository settings of an `issues` counter, in the nested shape
+/// the parser reads them in.
+#[derive(Serialize)]
+struct IssuesShape<'a> {
+    repository: &'a str,
+    label: &'a str,
+    severity_prefix: &'a str,
+    default_severity: Severity,
+}
+
+impl Serialize for Counter {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let shape = match self {
+            Counter::Command { command } => CounterShape::Command { command },
+            Counter::FileMetrics { file_metrics } => CounterShape::FileMetrics { file_metrics },
+            Counter::File {
+                file,
+                path,
+                generate,
+                output_arg,
+            } => CounterShape::File {
+                file,
+                path,
+                generate,
+                output_arg,
+            },
+            Counter::Registry {
+                registry,
+                severities,
+                statuses,
+            } => CounterShape::Registry {
+                registry,
+                severities,
+                statuses,
+            },
+            Counter::AgentRule { agent_rule, since } => CounterShape::AgentRule {
+                agent_rule: *agent_rule,
+                since,
+            },
+            Counter::Issues {
+                repository,
+                label,
+                severity_prefix,
+                default_severity,
+                severities,
+                statuses,
+            } => CounterShape::Issues {
+                issues: IssuesShape {
+                    repository,
+                    label,
+                    severity_prefix,
+                    default_severity: *default_severity,
+                },
+                severities,
+                statuses,
+            },
+        };
+        shape.serialize(serializer)
+    }
 }
 
 /// A built-in metric measured independently for each file.

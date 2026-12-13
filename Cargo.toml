@@ -32,5 +32,7 @@ ureq = { version = "3", default-features = false, features = ["rustls"] }
 
 [dev-dependencies]
 # Property-based tests with tear-pbt: dev-only, never shipped in the binary.
-# Pinned by revision because tear-pbt is not published on crates.io.
+# Pinned by revision because tear-pbt is not published on crates.io. Upstream
+# declares no rust-version; this pin is verified to build and test on the
+# MSRV (cargo +1.85 test --locked) — re-verify when bumping the rev.
 tear-pbt = { git = "https://github.com/anomalyco/tear", rev = "75c3f47dec1b02584140ee106148832420140ce3" }

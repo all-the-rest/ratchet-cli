@@ -9,8 +9,8 @@
 //! Saved failures land in `.tear-failures/` (git-ignored).
 
 use ratchet::config::{
-    AgentRule, Aggregate, BaselineMode, Counter, Direction, FileMetric, Tier, VersionFile,
-    VersionFormat, parse_config_str,
+    AgentRule, Aggregate, BaselineMode, Config, Counter, Direction, FileMetric, Rule, Tier,
+    VersionFile, VersionFormat, parse_config_str,
 };
 use ratchet::registry::{Severity, Status};
 use ratchet::version::Step;
@@ -902,6 +902,57 @@ fn every_baseline_mode_parses_back() {
                 Ok(_) => prop_assert!(false, "an unknown baseline mode must be rejected"),
                 Err(error) => prop_assert_eq!(error.path, "rules.r.baseline"),
             }
+        },
+    )
+    .check();
+}
+
+/// A serialized config parses back: every counter form round-trips through
+/// `Serialize` and the real parser, so the `--debug` resolved config of
+/// any rule — issues counters included — can be read back as a config.
+#[tear_pbt::test]
+fn every_counter_serializes_back_through_the_parser() {
+    property(
+        (counter_case(), word(), word(), word()),
+        |cx, ((counter, _json, tier, aggregate), class, incident, unit)| {
+            cx.collect(match &counter {
+                Counter::Command { .. } => "command",
+                Counter::File { .. } => "file",
+                Counter::Registry { .. } => "registry",
+                Counter::Issues { .. } => "issues",
+                Counter::FileMetrics { .. } => "file_metrics",
+                Counter::AgentRule { .. } => "agent_rule",
+            });
+            let rule = Rule {
+                id: "r".to_string(),
+                class,
+                incident,
+                unit,
+                direction: Direction::Ceiling,
+                baseline_mode: BaselineMode::Auto,
+                tier,
+                count: counter.clone(),
+                exclude: Vec::new(),
+                files: Vec::new(),
+                description: None,
+                aggregate,
+                scopes: Vec::new(),
+                exclude_globs: Vec::new(),
+                file_globs: Vec::new(),
+            };
+            let config = Config {
+                name: None,
+                tiers: BTreeMap::new(),
+                generated: Vec::new(),
+                verify: Vec::new(),
+                rules: BTreeMap::from([("r".to_string(), rule)]),
+                baseline: None,
+                release: None,
+            };
+            let text = serde_json::to_string(&config).expect("a config serializes");
+            let parsed = parse_config_str(&text).expect("the serialized config parses back");
+            prop_assert_eq!(&parsed.rules["r"].count, &counter);
+            prop_assert_eq!(parsed.rules["r"].aggregate, aggregate);
         },
     )
     .check();

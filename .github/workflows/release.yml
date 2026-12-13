@@ -62,11 +62,13 @@ jobs:
       - name: Check the formatting
         run: cargo fmt --check
 
+      # --locked: a manifest/lockfile mismatch fails instead of silently
+      # resolving new versions. (cargo fmt has no --locked.)
       - name: Run clippy
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --locked --all-targets -- -D warnings
 
       - name: Run the tests
-        run: cargo test
+        run: cargo test --locked
         env:
           # The tests do not need the network: the update check is disabled,
           # and the release CI does not depend on the release API.
@@ -75,7 +77,7 @@ jobs:
       - name: "Self-gate: ratchet check"
         # The repository gates itself with the binary it ships.
         run: |
-          cargo build
+          cargo build --locked
           ./target/debug/ratchet check
         env:
           # The gate does not wait for the network.
@@ -188,7 +190,7 @@ jobs:
           sudo apt-get install -y gcc-aarch64-linux-gnu
 
       - name: Build the binary
-        run: cargo build --release --target ${{ matrix.target }}
+        run: cargo build --locked --release --target ${{ matrix.target }}
         env:
           CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
