@@ -139,3 +139,9 @@ block is written by `ratchet release`.
 - baselines now tighten by default. Rules that must stay at a
   constant limit — maximum line length, architecture rules — need an explicit
   `"baseline": "fixed"`; `baseline raise` applies only to fixed rules (#34)
+
+## [0.8.1] - 2026-12-13
+
+### Fixed
+
+- --locked in CI, issues-counter serialize round-trip, tear-pbt MSRV pin (#42)
