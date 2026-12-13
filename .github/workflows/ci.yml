@@ -50,18 +50,20 @@ jobs:
       - name: Check the formatting
         run: cargo fmt --check
 
+      # --locked: a manifest/lockfile mismatch fails the run instead of
+      # silently resolving new versions. (cargo fmt has no --locked.)
       - name: Run clippy
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --locked --all-targets -- -D warnings
 
       - name: Run the tear property tests
         # tear-pbt properties are ordinary cargo tests (pr profile: 100
         # seeded cases per property, shrunk on failure with a replay
         # token). This step names the gate explicitly; the full suite
         # below runs them again as part of `cargo test`.
-        run: cargo test --test property_version --test property_config
+        run: cargo test --locked --test property_version --test property_config
 
       - name: Run the tests
-        run: cargo test
+        run: cargo test --locked
 
       - name: "Self-gate: ratchet check"
         if: runner.os != 'Windows'
@@ -70,7 +72,7 @@ jobs:
         # baselines in ratchet.baseline.json.  The binary has to exist before
         # the gate runs.
         run: |
-          cargo build
+          cargo build --locked
           ./target/debug/ratchet check --no-ratchet
 
       - name: "Self-gate: ratchet check (Windows)"
@@ -79,5 +81,5 @@ jobs:
         # Keep the explicit binary self-gate on Windows as well; cargo build
         # produces an .exe there.
         run: |
-          cargo build
+          cargo build --locked
           .\target\debug\ratchet.exe check --no-ratchet
