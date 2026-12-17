@@ -35,6 +35,29 @@
         "description": "the largest `AGENTS.md` in the tree, measured in lines; the paydown is a module-local `AGENTS.md` next to the code it describes",
         "count": { "file_metrics": { "files": ["**/AGENTS.md"], "metric": "line_count" } }
       },
+      "source-file-max-lines": {
+        "class": "a source file drifting into a monolith",
+        "incident": "prevention: no instance in this project yet — the operator keeps 600 lines as the maximum source-file length so a file is split before it becomes a monolith",
+        "unit": "source files over 600 lines",
+        "direction": "ceiling",
+        "baseline": "fixed",
+        "aggregate": "count",
+        "description": "counts first-party source files of the common languages over 600 lines; a project may lower the limit or narrow the globs by redefining this rule",
+        "exclude": ["**/*.d.ts"],
+        "count": {
+          "file_metrics": {
+            "files": [
+              "**/*.ts", "**/*.tsx", "**/*.mts", "**/*.cts",
+              "**/*.js", "**/*.jsx", "**/*.mjs", "**/*.cjs",
+              "**/*.rs", "**/*.py", "**/*.go", "**/*.rb",
+              "**/*.java", "**/*.kt", "**/*.swift", "**/*.php",
+              "**/*.vue", "**/*.svelte"
+            ],
+            "metric": "line_count",
+            "over": 600
+          }
+        }
+      },
       "rule-file-name": {
         "class": "a rule file the harness cannot see",
         "incident": "LuminaRust, jku-itpj2627-webshop-base and all-the-rest-skills carried `Agents.md`; tools that look up `AGENTS.md` by exact name never loaded it",

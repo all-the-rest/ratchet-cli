@@ -32,6 +32,9 @@
     "rule-file-present": {
       "value": 1
     },
+    "source-file-max-lines": {
+      "value": 20
+    },
     "unverified-commits": {
       "value": 19
     }
