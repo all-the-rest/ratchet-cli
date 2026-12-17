@@ -178,26 +178,33 @@ fn file_metrics_case() -> Gen<CounterCase> {
         gens::bool(),
         gens::vec(word(), 0..=2),
         gens::constant_from([Aggregate::Count, Aggregate::Max]),
+        gens::option(gens::constant_from([0i64, 600])),
     ))
-    .map(|(files, metric, respect_gitignore, exclude, aggregate)| {
-        let counter = Counter::FileMetrics {
-            file_metrics: ratchet::config::FileMetrics {
-                files: files.clone(),
-                metric,
-                respect_gitignore,
-                exclude: exclude.clone(),
-            },
-        };
-        let value = json!({
-            "file_metrics": {
-                "files": files,
-                "metric": file_metric_name(metric),
-                "respect_gitignore": respect_gitignore,
-                "exclude": exclude,
+    .map(
+        |(files, metric, respect_gitignore, exclude, aggregate, over)| {
+            let counter = Counter::FileMetrics {
+                file_metrics: ratchet::config::FileMetrics {
+                    files: files.clone(),
+                    metric,
+                    respect_gitignore,
+                    exclude: exclude.clone(),
+                    over,
+                },
+            };
+            let mut value = json!({
+                "file_metrics": {
+                    "files": files,
+                    "metric": file_metric_name(metric),
+                    "respect_gitignore": respect_gitignore,
+                    "exclude": exclude,
+                }
+            });
+            if let Some(over) = over {
+                value["file_metrics"]["over"] = json!(over);
             }
-        });
-        (counter, value, Tier::Fast, Some(aggregate))
-    })
+            (counter, value, Tier::Fast, Some(aggregate))
+        },
+    )
 }
 
 fn agent_rule_case() -> Gen<CounterCase> {
@@ -782,10 +789,11 @@ fn arbitrary_text_never_panics_the_parser() {
 }
 
 /// The rule ids the `agent-rules` preset ships.
-const PRESET_RULE_IDS: [&str; 6] = [
+const PRESET_RULE_IDS: [&str; 7] = [
     "rule-file-name",
     "rule-file-present",
     "rule-file-max-lines",
+    "source-file-max-lines",
     "plan-status-line",
     "gates-untouched",
     "unverified-commits",

@@ -1799,6 +1799,55 @@ fn file_metrics_exclude_git_ignored_paths_by_default_and_allow_overrides() {
 }
 
 #[test]
+fn file_metrics_over_counts_only_files_above_the_threshold_and_zero_is_green() {
+    let config = r#"{"rules":{"m":{"class":"c","incident":"i","unit":"source files over 600 lines","direction":"ceiling","aggregate":"count","count":{"file_metrics":{"files":["**/*.rs"],"metric":"line_count","over":600}}}}}"#;
+    let repo = Repo::plain(config, Some(&baseline("m", 0)));
+    repo.write("src/exact.rs", &"line\n".repeat(600));
+
+    let output = repo.run(&["check", "--format", "json"]);
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    let report: Value = serde_json::from_str(&stdout(&output)).expect("the stdout is JSON");
+    assert_eq!(report["rules"][0]["count"], 0, "{report}");
+
+    repo.write("src/over.rs", &"line\n".repeat(601));
+    let output = repo.run(&["count", "--format", "json"]);
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    let report: Value = serde_json::from_str(&stdout(&output)).expect("the stdout is JSON");
+    assert_eq!(report["rules"][0]["count"], 1, "{report}");
+
+    let empty = Repo::plain(config, Some(&baseline("m", 0)));
+    let output = empty.run(&["check", "--format", "json"]);
+    assert_eq!(code(&output), 2, "{}", stderr(&output));
+    let report: Value = serde_json::from_str(&stdout(&output)).expect("the stdout is JSON");
+    assert_eq!(report["rules"][0]["status"], "counter-error", "{report}");
+    assert!(
+        report["rules"][0]["detail"]
+            .as_str()
+            .is_some_and(|detail| detail.contains("the counter selected no files")),
+        "{report}"
+    );
+}
+
+#[test]
+fn the_preset_source_file_rule_excludes_generated_declarations() {
+    let repo = Repo::plain(r#"{ "preset": "agent-rules" }"#, None);
+    repo.write("src/generated.d.ts", &"line\n".repeat(601));
+    repo.write("src/app.ts", &"line\n".repeat(601));
+
+    let output = repo.run(&[
+        "count",
+        "--rule",
+        "source-file-max-lines",
+        "--format",
+        "json",
+    ]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    let report: Value = serde_json::from_str(&stdout(&output)).expect("the stdout is JSON");
+    assert_eq!(report["rules"][0]["count"], 1, "{report}");
+}
+
+#[test]
 fn a_count_without_rules_is_a_successful_run() {
     let repo = Repo::new("[]", None);
 
