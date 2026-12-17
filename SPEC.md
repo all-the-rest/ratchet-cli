@@ -296,6 +296,16 @@ Ignored paths are excluded by Git's ignore rules by default; set
 the CLI `--ignore` patterns also exclude matching paths, independently of
 `respect_gitignore`.
 
+An optional `over` threshold (a non-negative integer) drops measurements whose
+value is at or below the threshold before the aggregate is applied. A glob
+that matches no files at all is an empty-selection error (fail closed): the
+counter selected no files. When files match but none remain after `over`,
+`aggregate: "count"` is a green count of 0; with `aggregate: "max"` the value is
+the longest remaining file and an empty filtered set is a counter error.
+Named scopes follow the aggregate: an all-filtered scope is a green 0 for
+`aggregate: "count"` and the `scope selected no files` error for
+`aggregate: "max"` (not only under `--strict`).
+
 Named scopes take this shape:
 
 ```jsonc
@@ -362,10 +372,11 @@ The presets:
 
 | Preset | Rules |
 |---|---|
-| `agent-rules` | `rule-file-name`, `rule-file-present`, `rule-file-max-lines`, `plan-status-line`, `gates-untouched`, `unverified-commits` |
+| `agent-rules` | `rule-file-name`, `rule-file-present`, `rule-file-max-lines`, `source-file-max-lines`, `plan-status-line`, `gates-untouched`, `unverified-commits` |
 
-The rules use the `agent_rule` counter, which runs a check compiled into the
-binary — no script, no path, no drift between a rule and its counter:
+The rules that need a compiled check use the `agent_rule` counter, which runs
+a check compiled into the binary — no script, no path, no drift between a rule
+and its counter:
 
 | `agent_rule` | Counts |
 |---|---|
@@ -374,6 +385,13 @@ binary — no script, no path, no drift between a rule and its counter:
 | `plan-status-line` | `docs/plans/*.md` without `**Status:**` in the first 15 lines; 0 without the directory |
 | `gates-untouched` | commits not yet on `origin/main` (else `@{u}`) that change a gate path and product code in the same commit |
 | `unverified-commits` | commits whose message has no `Verify:` line, in the window given by `since` (optional, `YYYY-MM-DD`) |
+
+The two per-file preset rules use the built-in `file_metrics` counter:
+`rule-file-max-lines` measures `**/AGENTS.md` by `line_count` with
+`aggregate: "max"`. `source-file-max-lines` counts common first-party source
+globs (`**/*.ts`, `**/*.rs`, `**/*.py` and the other common source extensions)
+by `line_count` over 600 lines (`over: 600`, `aggregate: "count"`), excluding
+generated declarations with `"exclude": ["**/*.d.ts"]`.
 
 `since` belongs to `unverified-commits` alone; on any other rule it is a
 configuration error, because a fixed tree cannot have an epoch. Without
