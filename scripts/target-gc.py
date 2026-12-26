@@ -55,31 +55,16 @@ parent directory's parent, falling back to ./target).
 
 INTEGRATION (no daily GC)
 -------------------------
-Invoke only after a successful canonical gate (scripts/short.sh or
-scripts/full.sh), never before it and never on a schedule. Preserve the
-gate's exit code; GC's fail-closed exit must not turn a green gate red:
+Invoke only after the successful canonical gate in AGENTS.md (fmt, clippy,
+test, self-gate), never before it and never on a schedule. GC's fail-closed
+exit must not turn a green gate red, hence `|| true` (the gate's exit code
+is preserved; a refusal is logged, not fatal):
 
-    status=0
-    # ... canonical gate commands, accumulating status ...
-    if [ "$status" -eq 0 ]; then
-        python3 "$ROOT/scripts/target-gc.py" || true
-    fi
-    exit "$status"
+    cargo build && ./target/debug/ratchet check --no-ratchet
+    python3 scripts/target-gc.py || true
 
-With `set -euo pipefail` in short.sh / full.sh, reaching the last line means
-all gates passed, so appending `python3 "$ROOT/scripts/target-gc.py" || true`
-after the final `info "... gate passed"` is sufficient; `|| true` keeps GC's
-fail-closed exit (2/3) from changing the gate's exit code. Because full.sh
-calls short.sh, defer GC in that nested call so GC runs once at the end of
-the outermost gate:
-
-    # short.sh, after all gates passed:
-    if [ "${TARGET_GC_DEFER:-0}" -ne 1 ]; then
-        python3 "$ROOT/scripts/target-gc.py" || true
-    fi
-    # full.sh: TARGET_GC_DEFER=1 "$ROOT/scripts/short.sh" "$@"
-    # full.sh, after all gates passed:
-    python3 "$ROOT/scripts/target-gc.py" || true
+The self-gate binary (target/debug/ratchet) is protected by default, so GC
+running right after the self-gate cannot delete the just-built binary.
 
 Alternative considered: cargo-sweep (external tool, fingerprint-aware).
 This script stays dependency-free on purpose; use cargo-sweep instead
@@ -654,7 +639,10 @@ def evict(
         groups.setdefault(entry.key, []).append(entry)
 
     def group_age(paths: list[FileEntry]) -> float:
-        return min(min(e.mtime, e.ctime) for e in paths)
+        # Most recent touch (mtime or ctime) across the group: eligibility
+        # requires every touch to be old, so a future mtime always keeps
+        # the group (fail closed), never the older of the two timestamps.
+        return max(max(e.mtime, e.ctime) for e in paths)
 
     ordered = sorted(groups.items(), key=lambda item: (group_age(item[1]), [e.path for e in item[1]]))
     freed = 0

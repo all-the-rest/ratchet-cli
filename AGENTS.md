@@ -14,6 +14,7 @@ cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test
 cargo build && ./target/debug/ratchet check --no-ratchet
+python3 scripts/target-gc.py || true
 ```
 
 All four must pass before a commit; `cargo fmt` (without `--check`) fixes
@@ -23,6 +24,11 @@ it the node-gated tests skip silently (CI installs it for exactly this).
 Last command is the repo's own gate: `cargo build` produces `target/debug/`,
 `ratchet check` runs from the repo root; rules in `ratchet.config.jsonc`,
 counters in `scripts/count.sh`, baselines in `ratchet.baseline.json`.
+The final `target-gc.py` line is post-gate housekeeping only: it bounds
+`target/` at 5 GiB (`$TARGET_GC_MAX_GB`), never runs on a schedule, and its
+fail-closed exit cannot turn a green gate red (`|| true`); the self-gate
+binary is protected by default. Its tests: `python3 -m unittest discover
+-s tests -p 'target_gc_test.py'`.
 Ceilings only decrease, floors only increase: `check` tightens `auto`
 baselines on a green run; `fixed` ones move only via `baseline update` /
 `baseline raise` (+reason).

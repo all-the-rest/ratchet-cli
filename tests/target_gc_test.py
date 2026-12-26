@@ -9,6 +9,7 @@ from __future__ import annotations
 import importlib.util
 import io
 import os
+import sys
 import tempfile
 import time
 import unittest
@@ -19,6 +20,7 @@ SCRIPT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))
 SPEC = importlib.util.spec_from_file_location("target_gc", SCRIPT)
 assert SPEC is not None and SPEC.loader is not None
 gc = importlib.util.module_from_spec(SPEC)
+sys.modules[SPEC.name] = gc  # dataclasses look up sys.modules[cls.__module__]
 SPEC.loader.exec_module(gc)
 
 # Size unit for fixtures: 1 MiB files, with a 1-byte threshold so any file
@@ -81,11 +83,18 @@ class DetectionTests(unittest.TestCase):
 
     def test_manifest_path_from_other_cwd_is_active(self):
         outside = os.path.dirname(self.root)
-        proc = gc.ProcessInfo(
-            1234, ["cargo", "build", "--manifest-path", "target/Cargo.toml"],
-            "cargo build --manifest-path target/Cargo.toml", outside, {},
+        # Absolute manifest path inside the project, cwd elsewhere.
+        absolute = gc.ProcessInfo(
+            1234, ["cargo", "build", "--manifest-path", os.path.join(self.root, "Cargo.toml")],
+            "cargo build --manifest-path <abs>", outside, {},
         )
-        self.assertIs(gc.classify_build_process(proc, self.root, self.target), True)
+        self.assertIs(gc.classify_build_process(absolute, self.root, self.target), True)
+        # Relative manifest path resolved against cwd into the project.
+        relative = gc.ProcessInfo(
+            1234, ["cargo", "build", "--manifest-path", os.path.join(os.path.basename(self.root), "Cargo.toml")],
+            "cargo build --manifest-path <rel>", outside, {},
+        )
+        self.assertIs(gc.classify_build_process(relative, self.root, self.target), True)
 
     def test_unknown_cwd_or_env_is_uncertain(self):
         no_cwd = gc.ProcessInfo(1234, ["cargo", "test"], "cargo test", None, {})
@@ -204,7 +213,7 @@ class EvictionTests(unittest.TestCase):
             status = gc.main(["--target-dir", self.target, "--max-gb", str(LIMIT_GB), "--min-age-days", "1"])
         self.assertEqual(status, gc.EXIT_OK)
         self.assertTrue(os.path.exists(recent))
-        self.assertIn("freed 0 B", out)
+        self.assertIn("freed 0 B", out.getvalue())
         future = write_file(os.path.join(self.target, "debug", "deps", "future.rlib"), UNIT, age_days=-10)
         status, out = run_gc(self.target, "--min-age-days", "1")
         self.assertEqual(status, gc.EXIT_OK)
