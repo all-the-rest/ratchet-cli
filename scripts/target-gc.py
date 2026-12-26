@@ -50,8 +50,8 @@ USAGE
   scripts/target-gc.py [--max-gb N] [--min-age-days N] [--dry-run]
                        [--target-dir DIR] [--protect REL_PATH ...]
 Defaults: max from $TARGET_GC_MAX_GB or 5 GiB, target from
-$CARGO_TARGET_DIR or ./target next to the workspace root (this script's
-parent directory's parent, falling back to ./target).
+$CARGO_TARGET_DIR or <workspace root>/target (the workspace root is this
+script's parent directory's parent; a missing target dir is a no-op).
 
 INTEGRATION (no daily GC)
 -------------------------
