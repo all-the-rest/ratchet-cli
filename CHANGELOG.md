@@ -154,3 +154,13 @@ block is written by `ratchet release`.
 - existing projects: run `ratchet baseline init` once — the new
   `source-file-max-lines` preset rule is red (`missing-baseline`) until it
   has a baseline
+
+## [Unreleased]
+
+### Fixed
+
+- ship the preset's `unverified-commits` rule with `"baseline": "fixed"` (#52)
+  (preset): the whole-history count only grows, so `auto`-tightening could
+  never fire and `baseline raise` was refused out of the box. Consumers that
+  copied the preset rule into their config to flip the mode can remove the
+  copy after upgrading; the recorded baseline value is unaffected.
