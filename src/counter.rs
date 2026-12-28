@@ -1075,11 +1075,14 @@ fn plans_without_status(directory: &Path) -> Result<i64, CounterError> {
             )));
         }
     };
+    // Sort by file name so the first bad plan named in an error is the
+    // same on every run, whatever order read_dir returned (determinism).
+    let mut entries: Vec<_> = entries.collect::<Result<Vec<_>, _>>().map_err(|error| {
+        CounterError::runtime(format!("cannot read an entry in docs/plans: {error}"))
+    })?;
+    entries.sort_by_key(|entry| entry.file_name());
     let mut missing = 0;
     for entry in entries {
-        let entry = entry.map_err(|error| {
-            CounterError::runtime(format!("cannot read an entry in docs/plans: {error}"))
-        })?;
         let path = entry.path();
         if path.extension().and_then(|e| e.to_str()) != Some("md") {
             continue;
