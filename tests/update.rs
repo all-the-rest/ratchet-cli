@@ -852,7 +852,6 @@ fn the_release_reads_the_tag_from_one_place() {
         "Read the version from the manifest",
         "Create the draft release",
         "Check the release",
-        "Publish the verified release",
     ] {
         let script = step_script(&workflow, step);
         assert!(
@@ -867,32 +866,16 @@ fn the_release_reads_the_tag_from_one_place() {
 }
 
 #[test]
-fn the_release_is_published_automatically_after_asset_verification() {
+fn the_release_is_a_draft_so_the_marketplace_click_is_possible() {
     let workflow = workflow();
-    let create = step_script(&workflow, "Create the draft release");
-    let check = step_script(&workflow, "Check the release");
-    let publish = step_script(&workflow, "Publish the verified release");
+    let script = step_script(&workflow, "Create the draft release");
+    // Publishing a release is the click that also publishes the Marketplace
+    // listing; a workflow cannot tick that box. A release the workflow
+    // published by itself is invisible in the Marketplace, and nothing in the
+    // history would say why.
     assert!(
-        create.contains("--draft"),
-        "the release should remain a draft until its assets are verified"
-    );
-    assert!(
-        check.contains("published="),
-        "the release asset check does not inspect the published assets"
-    );
-    assert!(
-        publish.contains("gh release edit \"$RELEASE_TAG\" --draft=false"),
-        "the verified release is not published automatically"
-    );
-    let check_position = workflow
-        .find("- name: Check the release")
-        .expect("the asset check step is in the workflow");
-    let publish_position = workflow
-        .find("- name: Publish the verified release")
-        .expect("the publishing step is in the workflow");
-    assert!(
-        check_position < publish_position,
-        "the release is published before its assets are verified"
+        script.contains("--draft"),
+        "the release workflow publishes the release instead of drafting it"
     );
 }
 
