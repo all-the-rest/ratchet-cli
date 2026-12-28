@@ -404,6 +404,16 @@ be read — not a git repository, git unavailable or failing, or a shallow
 checkout whose history may be incomplete — is an operational error, never a
 zero: a gate that cannot read its history does not pass.
 
+A built-in counter whose measurement cannot be read fails closed, like the
+history window above: a failed tracked-file listing (`rule-file-name`) or a
+failed read of the selected commit range (`gates-untouched`) is an
+operational error, never an empty list, and an unreadable `docs/plans`
+entry or plan file (`plan-status-line`, invalid UTF-8 included) is an
+operational error, never a skipped plan. A successful empty result stays
+zero — an empty repository lists no tracked files — a missing `docs/plans`
+directory stays zero, and `gates-untouched` with neither `origin/main` nor
+an upstream `@{u}` selects no range and stays zero.
+
 The gate paths of `gates-untouched` are `.github/workflows/`,
 `.github/actions/`, `.githooks/`, `.agents/gates/`, `scripts/gates.sh`,
 `scripts/check_*.sh`, `ratchet.config.jsonc`, `ratchet.config.json` and

@@ -168,3 +168,15 @@ block is written by `ratchet release`.
 - count the unverified-commits `since` date window, and fail closed on an
   unreadable git history instead of a silent zero — the false green is gone
   (#53) (agent-rules)
+- propagate built-in counter measurement failures instead of counting them
+  as zero: a failed tracked-file listing (`rule-file-name`), a failed read
+  of the selected commit range (`gates-untouched`), and unreadable
+  `docs/plans` entries or plan files (`plan-status-line`, invalid UTF-8
+  included) are now operational errors; a successful empty result, a
+  missing `docs/plans` directory, and `gates-untouched` without a selected
+  range stay zero (#59) (counter)
+- exclude Git metadata from `file_metrics` walks: entries named `.git` —
+  a `.git` directory at any level and the `.git` file of a linked worktree
+  or submodule — are no longer measured, even with broad globs and
+  `respect_gitignore: false`, so local Git metadata cannot change a
+  measurement of the same tree (#55) (counter)

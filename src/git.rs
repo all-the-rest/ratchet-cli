@@ -2,10 +2,12 @@
 //!
 //! The engine only ever *reads* from git: the repository root and the
 //! committed version of a file.  Most git errors degrade to "there is no
-//! committed reference" — a missing git must never panic.  The one exception
-//! is the date-window history query ([`Git::commits_since_date`]): there a
-//! failed read must say so, because pretending the history were empty would
-//! turn a gate green on a history nobody looked at.
+//! committed reference" — a missing git must never panic.  The exceptions are
+//! the measurements whose empty result would lie: the date-window history
+//! query ([`Git::commits_since_date`]) and the built-in counters' reads
+//! ([`Git::tracked_files`], [`Git::commits_with_files`]).  There a failed read
+//! must say so, because pretending the list were empty would turn a gate
+//! green on a repository nobody looked at.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -23,11 +25,12 @@ pub enum HeadEntry {
     Unreadable,
 }
 
-/// Why the commit history could not be read for a date-window query.
+/// Why a git measurement could not be read (the date-window history query,
+/// or a built-in counter's tracked-file / commit-range read).
 ///
-/// A failed query is never an empty history: the caller turns every variant
-/// into an operational error, and only a successful query with no commits in
-/// the window may count as zero.
+/// A failed query is never an empty result: the caller turns every variant
+/// into an operational error, and only a successful query with no commits or
+/// files in it may count as zero.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HistoryError {
     /// The directory is not inside a git repository.
@@ -46,9 +49,9 @@ pub enum HistoryError {
 #[derive(Debug, Default)]
 pub struct Git {
     root: Option<PathBuf>,
-    /// The directory discovery started from, kept so a history query can tell
-    /// "git is not there" from "there is no repository here" when discovery
-    /// found no root.
+    /// The directory discovery started from, kept so a measurement query can
+    /// tell "git is not there" from "there is no repository here" when
+    /// discovery found no root.
     cwd: Option<PathBuf>,
 }
 
@@ -193,27 +196,34 @@ impl Git {
     }
 
     /// The tracked files, relative to the repository root.
-    pub fn tracked_files(&self) -> Vec<String> {
-        let Some(root) = self.root.as_ref() else {
-            return Vec::new();
-        };
-        run(root, &["ls-files"])
-            .map(|text| text.lines().map(str::to_string).collect())
-            .unwrap_or_default()
+    ///
+    /// A repository that cannot be read — no repository, git unavailable or
+    /// failing — is an `Err`, never an empty list.  Only a successful query
+    /// in a repository with no tracked files returns an empty list.
+    pub fn tracked_files(&self) -> Result<Vec<String>, HistoryError> {
+        let root = self.query_root()?;
+        let text = output_of("git", &root, &["ls-files"])?;
+        Ok(text.lines().map(str::to_string).collect())
     }
 
     /// The commits of `range` and the files each one changed.
     ///
     /// The record separator keeps a commit apart from its file names; a file
     /// name is never interpolated into anything.
-    pub fn commits_with_files(&self, range: &str) -> Vec<(String, Vec<String>)> {
-        let Some(root) = self.root.as_ref() else {
-            return Vec::new();
-        };
-        let output = match run(root, &["log", "--format=%x1e%H", "--name-only", range]) {
-            Some(output) => output,
-            None => return Vec::new(),
-        };
+    ///
+    /// A range that cannot be read is an `Err`, never an empty list.  Only a
+    /// successful query over a range holding no commits returns an empty
+    /// list.
+    pub fn commits_with_files(
+        &self,
+        range: &str,
+    ) -> Result<Vec<(String, Vec<String>)>, HistoryError> {
+        let root = self.query_root()?;
+        let output = output_of(
+            "git",
+            &root,
+            &["log", "--format=%x1e%H", "--name-only", range],
+        )?;
         let mut commits = Vec::new();
         for record in output.split('\u{1e}') {
             let mut lines = record.lines().filter(|line| !line.trim().is_empty());
@@ -223,7 +233,7 @@ impl Git {
             let files = lines.map(str::to_string).collect();
             commits.push((commit.to_string(), files));
         }
-        commits
+        Ok(commits)
     }
 
     /// The commits since a tag, oldest first.
@@ -269,7 +279,7 @@ impl Git {
                 return Err(HistoryError::InvalidDate(date.to_string()));
             }
         }
-        let root = self.history_root()?;
+        let root = self.query_root()?;
         // A shallow repository cannot say whether the window holds commits
         // it does not have: its history ends where the clone stopped, not
         // where the project's starts.  Counting what happens to be there
@@ -291,10 +301,11 @@ impl Git {
         })
     }
 
-    /// The root to read the history from, re-probing the discovery directory
-    /// when discovery found none — so "git is not there" stays distinct from
-    /// "there is no repository here" instead of becoming a guessed zero.
-    fn history_root(&self) -> Result<PathBuf, HistoryError> {
+    /// The root to read a measurement from, re-probing the discovery
+    /// directory when discovery found none — so "git is not there" stays
+    /// distinct from "there is no repository here" instead of becoming a
+    /// guessed zero.
+    fn query_root(&self) -> Result<PathBuf, HistoryError> {
         if let Some(root) = &self.root {
             return Ok(root.clone());
         }
@@ -647,6 +658,38 @@ mod tests {
             git.commits_since_date(Some("2026-02-30")),
             Err(HistoryError::InvalidDate("2026-02-30".to_string()))
         );
+    }
+
+    #[test]
+    fn tracked_files_in_an_empty_repository_is_a_successful_empty_list() {
+        let dir = TempDir::new().expect("a temporary directory");
+        git(&dir, &["init", "-q"]);
+        let repo = Git::discover(dir.path());
+        assert_eq!(repo.tracked_files(), Ok(Vec::new()));
+        // The same query lists a staged file once there is one.
+        std::fs::write(dir.path().join("a.txt"), "a\n").expect("a tracked candidate");
+        git(&dir, &["add", "a.txt"]);
+        assert_eq!(repo.tracked_files(), Ok(vec!["a.txt".to_string()]));
+    }
+
+    #[test]
+    fn a_tracked_files_query_outside_a_repository_is_an_error() {
+        let dir = TempDir::new().expect("a temporary directory");
+        let git = Git::discover(dir.path());
+        assert_eq!(git.tracked_files(), Err(HistoryError::NotARepository));
+    }
+
+    #[test]
+    fn commits_with_files_separates_a_failed_range_from_an_empty_one() {
+        let dir = history_repo();
+        let git = Git::discover(dir.path());
+        // A range whose read fails is an error, never an empty list.
+        assert_eq!(
+            git.commits_with_files("no-such-ref..HEAD"),
+            Err(HistoryError::CommandFailed)
+        );
+        // A range holding no commits is a successful empty list.
+        assert_eq!(git.commits_with_files("HEAD..HEAD"), Ok(Vec::new()));
     }
 
     #[test]
