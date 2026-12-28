@@ -206,7 +206,9 @@ never selected does not count — that is the empty selection, and it fails.
 A **check** is a **rule**. The drift gates are not counted: they are gates over
 the *generated* files, and the report — which is a generated file — cannot be
 part of the count that decides whether the report is coherent. A tier that
-declares a floor therefore needs that many rules.
+declares a floor therefore needs that many rules. One rule counts **once**,
+however many scoped results it produced — the results stay in the report; the
+floor counts distinct rules.
 
 The run as a whole fails when **no check ran at all** — the empty selection is
 never a pass, whether the selection consists of rules, of drift gates, or of
