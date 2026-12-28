@@ -268,7 +268,7 @@ jobs:
           if-no-files-found: error
 
   release:
-    name: Create the draft release
+    name: Publish the release
     needs: [version, checksums]
     runs-on: ubuntu-latest
     # The release is written: this job and this job alone needs the write.
@@ -299,12 +299,8 @@ jobs:
           path: dist
 
       - name: Create the draft release
-        # The release is a **draft**: publishing it is the click that also
-        # offers "Publish this Action to the GitHub Marketplace".  A workflow
-        # cannot tick that box — so a run that published the release by itself
-        # would produce a release that is invisible in the Marketplace, and
-        # nothing in the history would say why.  The draft carries the assets;
-        # a human publishes it and, once, agrees to the Marketplace terms.
+        # Keep the release private until its complete asset set has been
+        # checked below. The final step publishes it automatically.
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -315,9 +311,8 @@ jobs:
             --generate-notes
 
       - name: Check the release
-        # The draft is created — and then it is checked.  A release without
-        # the assets is a broken release that nobody would notice: the action
-        # would fail to install the binary with a 404 that names no cause.
+        # A release without the assets is broken: the action would fail to
+        # install the binary with a 404 that names no cause.
         #
         # The expected names come from the **checksums of the release** — the
         # file that already names every asset — and not from a second list
@@ -337,3 +332,9 @@ jobs:
             exit 1
           fi
           echo "the release carries $(echo "$published" | wc -l | tr -d ' ') assets"
+
+      - name: Publish the verified release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release edit "$RELEASE_TAG" --draft=false
