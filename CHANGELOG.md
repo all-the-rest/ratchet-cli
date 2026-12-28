@@ -154,3 +154,11 @@ block is written by `ratchet release`.
 - existing projects: run `ratchet baseline init` once — the new
   `source-file-max-lines` preset rule is red (`missing-baseline`) until it
   has a baseline
+
+## Unreleased
+
+### Fixed
+
+- count the unverified-commits `since` date window, and fail closed on an
+  unreadable git history instead of a silent zero — the false green is gone
+  (#53) (agent-rules)

@@ -952,7 +952,13 @@ fn run_agent_rule(
             }
         }
         AgentRule::UnverifiedCommits => {
-            let commits = git.commits_since(since).unwrap_or_default();
+            // The history is the count's only source: a history that cannot
+            // be read is an operational error, never a zero.  Only a
+            // successful query with no unverified commit in the window
+            // counts as zero.
+            let commits = git
+                .commits_since_date(since)
+                .map_err(|error| CounterError::runtime(history_error_message(error, since)))?;
             count_value(
                 commits
                     .iter()
@@ -966,6 +972,28 @@ fn run_agent_rule(
         output: String::new(),
         findings: None,
     })
+}
+
+/// Ratchet's own sentence for a history query that could not be answered:
+/// what was missing or failed, never an empty history dressed up as a zero.
+fn history_error_message(error: crate::git::HistoryError, since: Option<&str>) -> String {
+    use crate::git::HistoryError;
+    match error {
+        HistoryError::NotARepository => {
+            "the commit history cannot be read: not a git repository".to_string()
+        }
+        HistoryError::GitUnavailable(detail) => format!("cannot run git: {detail}"),
+        HistoryError::CommandFailed => match since {
+            Some(date) => format!("git failed while reading the commit history since {date}"),
+            None => "git failed while reading the commit history".to_string(),
+        },
+        HistoryError::Shallow => "the commit history cannot be read: the repository is shallow, \
+             so its history may be incomplete"
+            .to_string(),
+        HistoryError::InvalidDate(date) => {
+            format!("the since date \"{date}\" is not a calendar date in YYYY-MM-DD form")
+        }
+    }
 }
 
 /// A scalar count without items.
@@ -1604,5 +1632,133 @@ mod tests {
         assert_eq!(plans_without_status(root), 1);
         assert_eq!(plans_without_status(&root.join("missing")), 0);
         let _ = fs::remove_dir_all(root);
+    }
+
+    /// One empty commit with the given subject and dates, and an optional
+    /// second paragraph (the `Verify:` footer lives there).
+    fn history_commit(root: &Path, subject: &str, date: &str, body: Option<&str>) {
+        let mut command = Command::new("git");
+        command.args(["commit", "-q", "--allow-empty", "-m", subject]);
+        if let Some(body) = body {
+            command.args(["-m", body]);
+        }
+        let status = command
+            .current_dir(root)
+            .env("GIT_AUTHOR_NAME", "ratchet test")
+            .env("GIT_AUTHOR_EMAIL", "test@example.com")
+            .env("GIT_COMMITTER_NAME", "ratchet test")
+            .env("GIT_COMMITTER_EMAIL", "test@example.com")
+            .env("GIT_AUTHOR_DATE", date)
+            .env("GIT_COMMITTER_DATE", date)
+            .status()
+            .expect("git runs");
+        assert!(status.success(), "git commit {subject} failed");
+    }
+
+    /// A history either side of 2026-10-30: one unverified commit before the
+    /// window, one unverified and one verified after it.  No tag anywhere.
+    fn unverified_history() -> crate::test_tempdir::TempDir {
+        let dir = crate::test_tempdir::TempDir::new().expect("a temporary directory");
+        let status = Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(dir.path())
+            .status()
+            .expect("git runs");
+        assert!(status.success(), "git init failed");
+        history_commit(
+            dir.path(),
+            "before the window",
+            "2026-10-29T12:00:00 +0000",
+            None,
+        );
+        history_commit(
+            dir.path(),
+            "after the window",
+            "2026-10-31T12:00:00 +0000",
+            None,
+        );
+        history_commit(
+            dir.path(),
+            "after the window, verified",
+            "2026-11-01T12:00:00 +0000",
+            Some("Verify: cargo test"),
+        );
+        dir
+    }
+
+    #[test]
+    fn unverified_commits_count_only_the_unverified_ones_in_the_window() {
+        let dir = unverified_history();
+        let windowed = run_agent_rule(
+            AgentRule::UnverifiedCommits,
+            Some("2026-10-30"),
+            dir.path(),
+            "rules.unverified.count",
+        )
+        .expect("the window counts");
+        assert_eq!(windowed.value.count, Some(1));
+        // A date before every commit counts the whole history: both
+        // unverified commits, verified one excluded by its footer.
+        let whole = run_agent_rule(
+            AgentRule::UnverifiedCommits,
+            Some("2026-01-01"),
+            dir.path(),
+            "rules.unverified.count",
+        )
+        .expect("the whole history counts");
+        assert_eq!(whole.value.count, Some(2));
+        // A valid window after every commit is a successful zero, not an
+        // error — the empty result and the failed query stay apart.
+        let empty = run_agent_rule(
+            AgentRule::UnverifiedCommits,
+            Some("2027-01-01"),
+            dir.path(),
+            "rules.unverified.count",
+        )
+        .expect("an empty window counts as zero");
+        assert_eq!(empty.value.count, Some(0));
+    }
+
+    #[test]
+    fn unverified_commits_outside_a_repository_are_an_error_not_zero() {
+        let dir = crate::test_tempdir::TempDir::new().expect("a temporary directory");
+        let error = run_agent_rule(
+            AgentRule::UnverifiedCommits,
+            Some("2026-10-30"),
+            dir.path(),
+            "rules.unverified.count",
+        )
+        .expect_err("a history that cannot be read fails closed");
+        assert!(!error.is_config, "{}", error.message);
+        assert!(
+            error.message.contains("not a git repository"),
+            "{}",
+            error.message
+        );
+    }
+
+    #[test]
+    fn a_shallow_history_is_an_error_for_unverified_commits() {
+        let dir = unverified_history();
+        // The shallow boundary of a `--depth` clone, recorded in
+        // `.git/shallow` — the state `rev-parse --is-shallow-repository`
+        // reports and the counter refuses to count from.
+        let output = Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .current_dir(dir.path())
+            .output()
+            .expect("git runs");
+        assert!(output.status.success(), "git rev-parse HEAD failed");
+        let head = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        fs::write(dir.path().join(".git").join("shallow"), format!("{head}\n"))
+            .expect("the shallow file is written");
+        let error = run_agent_rule(
+            AgentRule::UnverifiedCommits,
+            Some("2026-10-30"),
+            dir.path(),
+            "rules.unverified.count",
+        )
+        .expect_err("a shallow history fails closed");
+        assert!(error.message.contains("shallow"), "{}", error.message);
     }
 }

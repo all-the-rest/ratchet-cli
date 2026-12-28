@@ -398,6 +398,12 @@ configuration error, because a fixed tree cannot have an epoch. Without
 `since` the whole history is counted: the number only grows, so the gate still
 catches every new commit without a footer, and the baseline stays where it is.
 
+The window is the committer date of the commit: a commit counts when its date
+is on or after `since` — the `since` day itself counts. A history that cannot
+be read — not a git repository, git unavailable or failing, or a shallow
+checkout whose history may be incomplete — is an operational error, never a
+zero: a gate that cannot read its history does not pass.
+
 The gate paths of `gates-untouched` are `.github/workflows/`,
 `.github/actions/`, `.githooks/`, `.agents/gates/`, `scripts/gates.sh`,
 `scripts/check_*.sh`, `ratchet.config.jsonc`, `ratchet.config.json` and
