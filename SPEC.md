@@ -196,7 +196,8 @@ the next reader cannot tell a real regression from a remembered one.
 
 `floor` is the minimum number of checks that must **execute** in that tier.
 Below the floor the tier fails. A tier that executes **zero** checks always
-fails — an empty selection is never a pass.
+fails — an empty selection is never a pass. A floor is a count: a negative
+floor is rejected at load; zero is valid.
 
 A check that ran and failed counts as executed: it fails anyway (exit 2), so
 the floor only says how many checks the tier has to run. A check that was
@@ -453,6 +454,9 @@ failure, not a pass — the rule that would have run is not silently skipped.
 * Machine-written by `ratchet check` (auto rules, green run), `ratchet baseline
   init`, `ratchet baseline update` and `ratchet baseline raise`.
 * Never hand-edited.
+* A `value` is a count: a negative global or scoped value is rejected at load,
+  named by its field path (`rules.<id>.value`, `rules.<id>.scopes.<scope>.value`);
+  zero is valid.
 * `reason` is optional and only present when one was given. It does more than
   explain a paydown: it is what makes a **deliberate move against the declared
   direction** reviewable — the reason travels with the record, so the diff on

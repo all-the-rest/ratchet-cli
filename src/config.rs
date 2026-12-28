@@ -1175,7 +1175,16 @@ fn merge_tiers(config: &mut Config, value: &Value) -> Result<(), ConfigError> {
         check_unknown(settings_map, &["floor"], &path)?;
         let floor = match settings_map.get("floor") {
             None => None,
-            Some(floor) => Some(expect_integer(floor, &format!("{path}.floor"))?),
+            Some(floor) => {
+                let floor = expect_integer(floor, &format!("{path}.floor"))?;
+                if floor < 0 {
+                    return Err(ConfigError::new(
+                        format!("{path}.floor"),
+                        format!("must not be negative — {floor} is not a count"),
+                    ));
+                }
+                Some(floor)
+            }
         };
         config.tiers.insert(tier, TierSettings { floor });
     }
@@ -1682,7 +1691,7 @@ fn parse_counter(value: &Value, path: &str) -> Result<Counter, ConfigError> {
         ["issues"] => parse_issues_counter(map, path),
         _ => Err(ConfigError::new(
             path,
-            "expected exactly one of \"command\", \"file\", \"registry\", \"issues\" or \"file_metrics\"",
+            "expected exactly one of \"command\", \"file\", \"registry\", \"issues\", \"file_metrics\" or \"agent_rule\"",
         )),
     }
 }
@@ -2729,6 +2738,38 @@ mod tests {
         )
         .expect_err("fails");
         assert!(error.message.contains("YYYY-MM-DD"));
+    }
+
+    #[test]
+    fn a_negative_tier_floor_is_rejected_at_its_field_path() {
+        let error = parse_config_str(r#"{ "tiers": { "fast": { "floor": -1 } } }"#)
+            .expect_err("a negative tier floor is rejected");
+        assert_eq!(error.path, "tiers.fast.floor");
+        assert_eq!(error.message, "must not be negative — -1 is not a count");
+
+        let config = parse_config_str(r#"{ "tiers": { "fast": { "floor": 0 } } }"#)
+            .expect("zero stays valid");
+        assert_eq!(config.tiers[&Tier::Fast].floor, Some(0));
+    }
+
+    #[test]
+    fn an_invalid_counter_selection_names_all_six_forms() {
+        let error = parse_config_str(
+            r#"{ "rules": { "a": {
+                "class": "c", "incident": "i", "unit": "u", "direction": "ceiling",
+                "count": { } } } }"#,
+        )
+        .expect_err("an empty counter selection is rejected");
+        for form in [
+            "\"command\"",
+            "\"file\"",
+            "\"registry\"",
+            "\"issues\"",
+            "\"file_metrics\"",
+            "\"agent_rule\"",
+        ] {
+            assert!(error.message.contains(form), "{form} in {}", error.message);
+        }
     }
 
     #[test]

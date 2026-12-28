@@ -101,6 +101,25 @@ impl Baseline {
                 ),
             });
         }
+        for (id, record) in &baseline.rules {
+            if let Some(value) = record.value.filter(|value| *value < 0) {
+                return Err(BaselineError {
+                    message: format!(
+                        "{label}: rules.{id}.value must not be negative — {value} is not a count"
+                    ),
+                });
+            }
+            for (scope, scope_record) in &record.scopes {
+                if scope_record.value < 0 {
+                    return Err(BaselineError {
+                        message: format!(
+                            "{label}: rules.{id}.scopes.{scope}.value must not be negative — {} is not a count",
+                            scope_record.value
+                        ),
+                    });
+                }
+            }
+        }
         Ok(baseline)
     }
 
@@ -192,6 +211,36 @@ mod tests {
         assert_eq!(scoped.get("r").expect("record").scopes["auth"].value, 3);
         let encoded = serde_json::to_string(&scoped).expect("serialize");
         assert!(encoded.contains("\"auth\""));
+    }
+
+    #[test]
+    fn rejects_negative_baseline_values_with_their_field_paths() {
+        let error = Baseline::parse(
+            r#"{"version":1,"rules":{"a":{"value":-1}}}"#,
+            "ratchet.baseline.json",
+        )
+        .expect_err("a negative global baseline is rejected");
+        assert_eq!(
+            error.message,
+            "ratchet.baseline.json: rules.a.value must not be negative — -1 is not a count"
+        );
+
+        let error = Baseline::parse(
+            r#"{"version":1,"rules":{"a":{"value":1,"scopes":{"auth":{"value":-2}}}}}"#,
+            "ratchet.baseline.json",
+        )
+        .expect_err("a negative scoped baseline is rejected");
+        assert_eq!(
+            error.message,
+            "ratchet.baseline.json: rules.a.scopes.auth.value must not be negative — -2 is not a count"
+        );
+
+        let zero = Baseline::parse(
+            r#"{"version":1,"rules":{"a":{"value":0,"scopes":{"auth":{"value":0}}}}}"#,
+            "ratchet.baseline.json",
+        )
+        .expect("zero stays valid");
+        assert_eq!(zero.get("a").expect("record").value, Some(0));
     }
 
     #[test]
