@@ -31,6 +31,10 @@ jobs:
         # checks the repository out under the run. The same SHA is used by the
         # release and by the workflow that moves the action tag.
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          # Full history: the history counters fail closed on a shallow
+          # checkout (#53) instead of counting an incomplete history.
+          fetch-depth: 0
 
       - name: Install Node.js
         # The JavaScript config is evaluated by node; without it the eight
