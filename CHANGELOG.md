@@ -151,3 +151,6 @@ block is written by `ratchet release`.
 ### Added
 
 - count source files over 600 lines (preset)
+- existing projects: run `ratchet baseline init` once — the new
+  `source-file-max-lines` preset rule is red (`missing-baseline`) until it
+  has a baseline
