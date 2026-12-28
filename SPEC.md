@@ -306,6 +306,13 @@ Named scopes follow the aggregate: an all-filtered scope is a green 0 for
 `aggregate: "count"` and the `scope selected no files` error for
 `aggregate: "max"` (not only under `--strict`).
 
+Git administrative data is never measured: an entry named `.git` — a `.git`
+directory at any level the walk reaches, or the `.git` file of a linked
+worktree or submodule, whatever its type — is excluded during the walk,
+before selection and ignore handling, even with `respect_gitignore: false`.
+The same project tree therefore measures the same regardless of the local Git
+metadata beside it.
+
 Named scopes take this shape:
 
 ```jsonc

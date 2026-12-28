@@ -653,6 +653,14 @@ fn collect_files(
         let entry = entry.map_err(|error| {
             CounterError::runtime(format!("cannot read repository entry: {error}"))
         })?;
+        if entry.file_name().as_os_str() == std::ffi::OsStr::new(".git") {
+            // Git administrative data is never project content: a `.git`
+            // directory (at any level the walk reaches) and the `.git` file
+            // of a linked worktree or submodule are excluded here, during
+            // the walk, so no later glob or ignore handling can measure
+            // them.  Any entry named `.git` is excluded, whatever its type.
+            continue;
+        }
         let kind = entry.file_type().map_err(|error| {
             CounterError::runtime(format!("cannot inspect repository entry: {error}"))
         })?;
@@ -1384,6 +1392,81 @@ mod tests {
             .map(|m| m.path)
             .collect();
         assert_eq!(measured, vec!["keep.java"]);
+    }
+
+    #[test]
+    fn file_metrics_walk_excludes_git_metadata_at_any_level() {
+        // Identical project files under differing Git metadata measure
+        // identically: `.git` directories and files are excluded during
+        // the walk, before any glob or ignore handling.
+        let project = |root: &Path| {
+            fs::create_dir_all(root.join("src")).expect("source directory");
+            fs::write(root.join("src/A.java"), "x\n").expect("project source");
+            fs::write(root.join("top.txt"), "yy").expect("project file");
+        };
+        let measure = |root: &Path| {
+            let metrics = crate::config::FileMetrics {
+                files: vec!["**/*".to_string()],
+                metric: FileMetric::SizeBytes,
+                respect_gitignore: false,
+                exclude: Vec::new(),
+            };
+            run_file_metrics_with(&metrics, root, "test", &[])
+                .expect("metrics")
+                .value
+                .measurements
+                .expect("measurements")
+        };
+        // The broad glob really would select the metadata paths: their
+        // absence below is the walk's doing, not the glob's.
+        let broad = matcher("**/*");
+        assert!(broad.is_match(".git"));
+        assert!(broad.is_match(".git/config"));
+        assert!(broad.is_match("src/.git/inner"));
+        let assert_no_git_metadata = |measurements: &[Measurement]| {
+            assert!(
+                measurements.iter().all(|measurement| !measurement
+                    .path
+                    .split('/')
+                    .any(|segment| segment == ".git")),
+                "{measurements:?}"
+            );
+        };
+
+        let first = crate::test_tempdir::TempDir::new().expect("temporary root");
+        project(first.path());
+        fs::create_dir_all(first.path().join(".git/objects")).expect("git objects");
+        fs::write(first.path().join(".git/config"), "much longer metadata").expect("metadata");
+        fs::write(first.path().join(".git/objects/blob"), "123456").expect("metadata");
+        fs::create_dir_all(first.path().join("src/.git")).expect("nested git directory");
+        fs::write(first.path().join("src/.git/inner"), "nested metadata").expect("metadata");
+        let first_measurements = measure(first.path());
+        assert_no_git_metadata(&first_measurements);
+
+        let second = crate::test_tempdir::TempDir::new().expect("temporary root");
+        project(second.path());
+        fs::create_dir_all(second.path().join(".git/hooks")).expect("git hooks");
+        fs::write(second.path().join(".git/config"), "x").expect("metadata");
+        fs::write(second.path().join(".git/hooks/hook"), "yz").expect("metadata");
+        fs::create_dir_all(second.path().join("src/.git")).expect("nested git directory");
+        fs::write(second.path().join("src/.git/inner"), "n").expect("metadata");
+        assert_eq!(measure(second.path()), first_measurements);
+
+        // The linked-worktree form: a regular file named `.git` at the
+        // project root is excluded like the directory — any entry with
+        // that name is Git metadata, whatever its type or content.
+        let worktree = crate::test_tempdir::TempDir::new().expect("temporary root");
+        project(worktree.path());
+        fs::write(
+            worktree.path().join(".git"),
+            "gitdir: /elsewhere/.git/worktrees/wt\n",
+        )
+        .expect("gitdir file");
+        let bare = crate::test_tempdir::TempDir::new().expect("temporary root");
+        project(bare.path());
+        let worktree_measurements = measure(worktree.path());
+        assert_no_git_metadata(&worktree_measurements);
+        assert_eq!(worktree_measurements, measure(bare.path()));
     }
 
     #[test]
