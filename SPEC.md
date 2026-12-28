@@ -114,6 +114,15 @@ objects. Multiple objects are merged; a later object overrides an earlier one
 for the same rule id. A single config object at the root is accepted as
 shorthand for a one-element array.
 
+**Merging is not deep.** A preset is merged first, then the object's own
+fields (§3.8). A later entry replaces an earlier one **wholesale** under its
+key: `rules` by id, `generated` by `path`, `verify` by `name` (a duplicate
+name within a single array is rejected), and `tiers` by
+tier. The one exception is `release`, which merges **field-wise** (`steps`
+by kind; a present `version` replaces the earlier one whole). A later rule
+does not inherit fields an earlier rule carried — it carries its own
+`class`, `incident`, `unit`, `direction` and `count`.
+
 ```jsonc
 [
   {
@@ -158,6 +167,7 @@ shorthand for a one-element array.
 | `generated` | array | drift-gate entries (see §7) |
 | `verify` | array | pre-release checks (see §15) |
 | `rules` | object | rule id → rule object (see 3.2) |
+| `baseline` | string | the baseline file's path (default `ratchet.baseline.json` next to the config; see §2) |
 | `release` | object | the release step and the changelog (see §16) |
 
 ### 3.2 Rule object fields
@@ -196,7 +206,8 @@ the next reader cannot tell a real regression from a remembered one.
 
 `floor` is the minimum number of checks that must **execute** in that tier.
 Below the floor the tier fails. A tier that executes **zero** checks always
-fails — an empty selection is never a pass.
+fails — an empty selection is never a pass. A floor is a count: a negative
+floor is rejected at load; zero is valid.
 
 A check that ran and failed counts as executed: it fails anyway (exit 2), so
 the floor only says how many checks the tier has to run. A check that was
@@ -205,7 +216,9 @@ never selected does not count — that is the empty selection, and it fails.
 A **check** is a **rule**. The drift gates are not counted: they are gates over
 the *generated* files, and the report — which is a generated file — cannot be
 part of the count that decides whether the report is coherent. A tier that
-declares a floor therefore needs that many rules.
+declares a floor therefore needs that many rules. One rule counts **once**,
+however many scoped results it produced — the results stay in the report; the
+floor counts distinct rules.
 
 The run as a whole fails when **no check ran at all** — the empty selection is
 never a pass, whether the selection consists of rules, of drift gates, or of
@@ -287,9 +300,9 @@ raw bytes. Line count treats CRLF as one terminator, handles CR and LF, returns
 zero for an empty file and adds no phantom line after a trailing terminator.
 Maximum line length counts Unicode scalar values excluding terminators. The
 walk is deterministic. A matching symbolic-link file is refused; an unmatched
-symbolic-link file is ignored. Symbolic-link directories are refused rather
-than traversed, so selected files cannot be silently omitted or read outside
-the repository tree.
+symbolic-link file is ignored. Symbolic-link directories are **skipped** and
+never traversed — files behind them are not measured, and nothing is read
+outside the repository tree through them.
 
 Ignored paths are excluded by Git's ignore rules by default; set
 `respect_gitignore: false` to measure them. The per-counter `exclude` list and
@@ -305,6 +318,13 @@ the longest remaining file and an empty filtered set is a counter error.
 Named scopes follow the aggregate: an all-filtered scope is a green 0 for
 `aggregate: "count"` and the `scope selected no files` error for
 `aggregate: "max"` (not only under `--strict`).
+
+Git administrative data is never measured: an entry named `.git` — a `.git`
+directory at any level the walk reaches, or the `.git` file of a linked
+worktree or submodule, whatever its type — is excluded during the walk,
+before selection and ignore handling, even with `respect_gitignore: false`.
+The same project tree therefore measures the same regardless of the local Git
+metadata beside it.
 
 Named scopes take this shape:
 
@@ -327,6 +347,17 @@ ambiguity check happen **before** `exclude`: an excluded path is still
 assigned, so an ambiguous scope configuration surfaces even when every
 ambiguous path is excluded. The rule-level `description` labels the global
 fallback.
+
+**Filtering order.** Four lists filter paths, and their order matters. For a
+`file_metrics` rule: `file_metrics.files` selects the candidates; then the
+counter's own `exclude`, the CLI `--ignore` patterns and (by default) Git's
+ignore rules remove candidates **before** scope assignment — such a path
+never reaches a scope, so it cannot make a scope non-empty, and no ambiguity
+surfaces through it. Scope assignment runs next; the rule-level `exclude`
+removes assigned measurements **after** assignment — a scope whose files
+all fall to the rule `exclude` is not stale, and an ambiguity among excluded
+paths still surfaces. The rule-level `files` is a selection scope of the run
+(§5.2), not a measurement filter.
 
 ### 3.5 Unknown fields
 
@@ -398,6 +429,22 @@ configuration error, because a fixed tree cannot have an epoch. Without
 `since` the whole history is counted: the number only grows, so the gate still
 catches every new commit without a footer, and the baseline stays where it is.
 
+The window is the committer date of the commit: a commit counts when its date
+is on or after `since` — the `since` day itself counts. A history that cannot
+be read — not a git repository, git unavailable or failing, or a shallow
+checkout whose history may be incomplete — is an operational error, never a
+zero: a gate that cannot read its history does not pass.
+
+A built-in counter whose measurement cannot be read fails closed, like the
+history window above: a failed tracked-file listing (`rule-file-name`) or a
+failed read of the selected commit range (`gates-untouched`) is an
+operational error, never an empty list, and an unreadable `docs/plans`
+entry or plan file (`plan-status-line`, invalid UTF-8 included) is an
+operational error, never a skipped plan. A successful empty result stays
+zero — an empty repository lists no tracked files — a missing `docs/plans`
+directory stays zero, and `gates-untouched` with neither `origin/main` nor
+an upstream `@{u}` selects no range and stays zero.
+
 The gate paths of `gates-untouched` are `.github/workflows/`,
 `.github/actions/`, `.githooks/`, `.agents/gates/`, `scripts/gates.sh`,
 `scripts/check_*.sh`, `ratchet.config.jsonc`, `ratchet.config.json` and
@@ -430,6 +477,9 @@ failure, not a pass — the rule that would have run is not silently skipped.
 * Machine-written by `ratchet check` (auto rules, green run), `ratchet baseline
   init`, `ratchet baseline update` and `ratchet baseline raise`.
 * Never hand-edited.
+* A `value` is a count: a negative global or scoped value is rejected at load,
+  named by its field path (`rules.<id>.value`, `rules.<id>.scopes.<scope>.value`);
+  zero is valid.
 * `reason` is optional and only present when one was given. It does more than
   explain a paydown: it is what makes a **deliberate move against the declared
   direction** reviewable — the reason travels with the record, so the diff on
@@ -492,7 +542,13 @@ The default command is `check`.
 
 `--ignore` takes glob patterns of paths to exclude from the selection and from
 per-file metric measurements. A rule
-whose scope does not intersect the remaining paths is skipped. Ignoring a path
+whose scope does not intersect the remaining paths is skipped. When no paths
+are selected, a rule is skipped only when every pattern of its `files` scope
+is **identical** to an ignored pattern or to a fragment an ignored pattern
+compiles to by trailing-`/**` expansion (the fragments denote the same paths
+as the pattern they came from, by §3.7); coverage that is merely possible —
+matching the text of a scope pattern against another glob — retains the
+rule. Ignoring a path
 never turns a failing gate green: a rule that would have run on the ignored
 path still runs on the rest.
 

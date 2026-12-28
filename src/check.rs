@@ -313,12 +313,18 @@ impl Selection<'_> {
 
     /// True when every pattern of the scope of the rule is ignored.
     ///
-    /// The patterns of the scope are the probe: a pattern that is covered by
-    /// an ignored pattern covers every path below it.  A pattern that is not
-    /// covered keeps its rule — a rule that runs when it should not is a
-    /// false red, a rule that does not run when it should is a false green.
+    /// Only **identical** patterns count as coverage: matching the text of a
+    /// scope pattern as a filename against an ignored glob proves nothing
+    /// about the paths the scope selects — with literal separators,
+    /// `src/*` matches the text `src/**` but not a deep file such as
+    /// `src/a/b.rs`.  When coverage is uncertain the rule runs: a rule that
+    /// runs when it should not is a false red, a rule that does not run when
+    /// it should is a false green, and an empty selection still fails closed
+    /// when the retained rules are none.
     fn ignored_scope(&self, rule: &Rule) -> bool {
-        rule.files.iter().all(|pattern| self.ignored(pattern))
+        rule.files
+            .iter()
+            .all(|pattern| self.ignore.iter().any(|glob| glob.glob().glob() == pattern))
     }
 }
 
@@ -687,9 +693,9 @@ pub fn check_with_ignore(
 /// The notes about the tiers that did not reach their floor.
 ///
 /// The floor is the minimum number of checks that must **execute** in the
-/// tier.  A check is a rule **or a drift gate** that runs in the tier: a
-/// check that ran and failed counts as executed — it fails anyway; a check
-/// that was never selected does not (SPEC 3.3).
+/// tier.  A check is a **rule** that runs in the tier (SPEC 3.3): a check
+/// that ran and failed counts as executed — it fails anyway; a check that
+/// was never selected does not.
 ///
 /// The floor of **every tier that runs** is enforced: with `--tier` that is
 /// the selected tier, without it every tier of the config — a tier that
@@ -726,13 +732,17 @@ pub fn tier_notes(config: &Config, selection: &Selection<'_>, report: &Report) -
 ///
 /// A drift gate is **not** a check (SPEC 3.3): the floor counts the rules,
 /// so that the check and the report — which runs no drift gate — evaluate
-/// the same set.
+/// the same set.  One rule counts **once**, however many per-scope results
+/// it produced: the results stay in the report, the floor counts distinct
+/// rule ids.
 fn executed_checks(report: &Report, tier: Tier) -> usize {
     report
         .rules
         .iter()
         .filter(|rule| rule.tier == Some(tier))
-        .count()
+        .map(|rule| rule.id.as_str())
+        .collect::<std::collections::BTreeSet<_>>()
+        .len()
 }
 
 /// The tiers that a run executes.

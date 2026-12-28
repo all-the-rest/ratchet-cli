@@ -552,7 +552,9 @@ fn release_case() -> Gen<ReleaseDraw> {
 }
 
 /// The top-level options parse back: name, baseline, per-tier floors and
-/// the whole release block in every version-file format.
+/// the whole release block in every version-file format.  A negative floor
+/// is rejected at its `tiers.<tier>.floor` path; zero and positive floors
+/// parse back.
 #[tear_pbt::test]
 fn every_tier_and_release_option_parses_back() {
     property(
@@ -624,6 +626,21 @@ fn every_tier_and_release_option_parses_back() {
                     expected_version = Some(file.clone());
                 }
                 root["release"] = block;
+            }
+
+            let negative_floor = [
+                ("tiers.fast.floor", fast_floor.flatten()),
+                ("tiers.slow.floor", slow_floor.flatten()),
+            ]
+            .into_iter()
+            .find_map(|(path, floor)| (floor.is_some_and(|floor| floor < 0)).then_some(path));
+            if let Some(path) = negative_floor {
+                cx.collect("negative floor");
+                match parse_config_str(&root.to_string()) {
+                    Ok(_) => prop_assert!(false, "a negative tier floor must be rejected"),
+                    Err(error) => prop_assert_eq!(error.path, path),
+                }
+                return;
             }
 
             let config = parse_config_str(&root.to_string()).expect("generated options parse");

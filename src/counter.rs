@@ -653,6 +653,14 @@ fn collect_files(
         let entry = entry.map_err(|error| {
             CounterError::runtime(format!("cannot read repository entry: {error}"))
         })?;
+        if entry.file_name().as_os_str() == std::ffi::OsStr::new(".git") {
+            // Git administrative data is never project content: a `.git`
+            // directory (at any level the walk reaches) and the `.git` file
+            // of a linked worktree or submodule are excluded here, during
+            // the walk, so no later glob or ignore handling can measure
+            // them.  Any entry named `.git` is excluded, whatever its type.
+            continue;
+        }
         let kind = entry.file_type().map_err(|error| {
             CounterError::runtime(format!("cannot inspect repository entry: {error}"))
         })?;
@@ -917,8 +925,17 @@ fn run_agent_rule(
     let git = crate::git::Git::discover(root);
     let value = match rule {
         AgentRule::RuleFileName => {
-            let items: Vec<String> = git
-                .tracked_files()
+            // A failed listing is an operational error, never an empty
+            // repository: only a successful query with no tracked files
+            // counts as zero.
+            let tracked = git.tracked_files().map_err(|error| {
+                CounterError::runtime(git_measurement_error(
+                    error,
+                    "the tracked files",
+                    "git failed while listing tracked files",
+                ))
+            })?;
+            let items: Vec<String> = tracked
                 .into_iter()
                 .filter(|file| is_misnamed_rule_file(file))
                 .collect();
@@ -930,7 +947,7 @@ fn run_agent_rule(
         }
         AgentRule::RuleFilePresent => count_value(i64::from(root.join("AGENTS.md").is_file())),
         AgentRule::PlanStatusLine => {
-            count_value(plans_without_status(&root.join("docs").join("plans")))
+            count_value(plans_without_status(&root.join("docs").join("plans"))?)
         }
         AgentRule::GatesUntouched => {
             let range = if git.rev_exists("origin/main") {
@@ -941,10 +958,18 @@ fn run_agent_rule(
                 String::new()
             };
             if range.is_empty() {
+                // No selected range — neither `origin/main` nor an upstream
+                // exists: there is nothing to examine, and the count stays
+                // zero.  A selected range whose read fails is an error.
                 count_value(0)
             } else {
+                let subject = format!("the commits in {range}");
+                let failed = format!("git failed while reading commits in {range}");
+                let commits = git.commits_with_files(&range).map_err(|error| {
+                    CounterError::runtime(git_measurement_error(error, &subject, &failed))
+                })?;
                 count_value(
-                    git.commits_with_files(&range)
+                    commits
                         .iter()
                         .filter(|(_, files)| disarms_a_gate(files))
                         .count() as i64,
@@ -952,7 +977,13 @@ fn run_agent_rule(
             }
         }
         AgentRule::UnverifiedCommits => {
-            let commits = git.commits_since(since).unwrap_or_default();
+            // The history is the count's only source: a history that cannot
+            // be read is an operational error, never a zero.  Only a
+            // successful query with no unverified commit in the window
+            // counts as zero.
+            let commits = git
+                .commits_since_date(since)
+                .map_err(|error| CounterError::runtime(history_error_message(error, since)))?;
             count_value(
                 commits
                     .iter()
@@ -966,6 +997,49 @@ fn run_agent_rule(
         output: String::new(),
         findings: None,
     })
+}
+
+/// Ratchet's own sentence for a history query that could not be answered:
+/// what was missing or failed, never an empty history dressed up as a zero.
+fn history_error_message(error: crate::git::HistoryError, since: Option<&str>) -> String {
+    use crate::git::HistoryError;
+    match error {
+        HistoryError::NotARepository => {
+            "the commit history cannot be read: not a git repository".to_string()
+        }
+        HistoryError::GitUnavailable(detail) => format!("cannot run git: {detail}"),
+        HistoryError::CommandFailed => match since {
+            Some(date) => format!("git failed while reading the commit history since {date}"),
+            None => "git failed while reading the commit history".to_string(),
+        },
+        HistoryError::Shallow => "the commit history cannot be read: the repository is shallow, \
+             so its history may be incomplete"
+            .to_string(),
+        HistoryError::InvalidDate(date) => {
+            format!("the since date \"{date}\" is not a calendar date in YYYY-MM-DD form")
+        }
+    }
+}
+
+/// Ratchet's own sentence for a built-in counter's git read that could not
+/// be answered: what was measured, never an empty list dressed up as a zero.
+/// `subject` names the measurement ("the tracked files"); `failed` is the
+/// sentence for a command that ran and failed.
+fn git_measurement_error(error: crate::git::HistoryError, subject: &str, failed: &str) -> String {
+    use crate::git::HistoryError;
+    match error {
+        HistoryError::NotARepository => {
+            format!("{subject} cannot be read: not a git repository")
+        }
+        HistoryError::GitUnavailable(detail) => format!("cannot run git: {detail}"),
+        HistoryError::CommandFailed => failed.to_string(),
+        HistoryError::Shallow => format!(
+            "{subject} cannot be read: the repository is shallow, so its history may be incomplete"
+        ),
+        HistoryError::InvalidDate(date) => {
+            format!("the since date \"{date}\" is not a calendar date in YYYY-MM-DD form")
+        }
+    }
 }
 
 /// A scalar count without items.
@@ -987,25 +1061,44 @@ fn is_misnamed_rule_file(file: &str) -> bool {
 }
 
 /// Plans in `directory` without a `**Status:**` line in the first 15 lines.
-fn plans_without_status(directory: &Path) -> i64 {
-    let Ok(entries) = fs::read_dir(directory) else {
-        return 0;
+///
+/// A missing directory is the specified zero (SPEC 3.8).  Every other
+/// failure to read the directory, an entry, or a `.md` file — invalid UTF-8
+/// included — is an error, never a skipped plan.
+fn plans_without_status(directory: &Path) -> Result<i64, CounterError> {
+    let entries = match fs::read_dir(directory) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(error) => {
+            return Err(CounterError::runtime(format!(
+                "cannot read docs/plans: {error}"
+            )));
+        }
     };
+    // Sort by file name so the first bad plan named in an error is the
+    // same on every run, whatever order read_dir returned (determinism).
+    let mut entries: Vec<_> = entries.collect::<Result<Vec<_>, _>>().map_err(|error| {
+        CounterError::runtime(format!("cannot read an entry in docs/plans: {error}"))
+    })?;
+    entries.sort_by_key(|entry| entry.file_name());
     let mut missing = 0;
-    for entry in entries.flatten() {
+    for entry in entries {
         let path = entry.path();
         if path.extension().and_then(|e| e.to_str()) != Some("md") {
             continue;
         }
-        let Ok(text) = fs::read_to_string(&path) else {
-            continue;
-        };
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let bytes = fs::read(&path).map_err(|error| {
+            CounterError::runtime(format!("cannot read docs/plans/{name}: {error}"))
+        })?;
+        let text = std::str::from_utf8(&bytes)
+            .map_err(|_| CounterError::runtime(format!("docs/plans/{name} is not UTF-8")))?;
         let head: String = text.lines().take(15).collect::<Vec<_>>().join("\n");
         if !head.contains("**Status:**") {
             missing += 1;
         }
     }
-    missing
+    Ok(missing)
 }
 
 /// Paths whose change can disarm the check that would catch the mistake.
@@ -1305,6 +1398,82 @@ mod tests {
     }
 
     #[test]
+    fn file_metrics_walk_excludes_git_metadata_at_any_level() {
+        // Identical project files under differing Git metadata measure
+        // identically: `.git` directories and files are excluded during
+        // the walk, before any glob or ignore handling.
+        let project = |root: &Path| {
+            fs::create_dir_all(root.join("src")).expect("source directory");
+            fs::write(root.join("src/A.java"), "x\n").expect("project source");
+            fs::write(root.join("top.txt"), "yy").expect("project file");
+        };
+        let measure = |root: &Path| {
+            let metrics = crate::config::FileMetrics {
+                files: vec!["**/*".to_string()],
+                metric: FileMetric::SizeBytes,
+                over: None,
+                respect_gitignore: false,
+                exclude: Vec::new(),
+            };
+            run_file_metrics_with(&metrics, root, "test", &[])
+                .expect("metrics")
+                .value
+                .measurements
+                .expect("measurements")
+        };
+        // The broad glob really would select the metadata paths: their
+        // absence below is the walk's doing, not the glob's.
+        let broad = matcher("**/*");
+        assert!(broad.is_match(".git"));
+        assert!(broad.is_match(".git/config"));
+        assert!(broad.is_match("src/.git/inner"));
+        let assert_no_git_metadata = |measurements: &[Measurement]| {
+            assert!(
+                measurements.iter().all(|measurement| !measurement
+                    .path
+                    .split('/')
+                    .any(|segment| segment == ".git")),
+                "{measurements:?}"
+            );
+        };
+
+        let first = crate::test_tempdir::TempDir::new().expect("temporary root");
+        project(first.path());
+        fs::create_dir_all(first.path().join(".git/objects")).expect("git objects");
+        fs::write(first.path().join(".git/config"), "much longer metadata").expect("metadata");
+        fs::write(first.path().join(".git/objects/blob"), "123456").expect("metadata");
+        fs::create_dir_all(first.path().join("src/.git")).expect("nested git directory");
+        fs::write(first.path().join("src/.git/inner"), "nested metadata").expect("metadata");
+        let first_measurements = measure(first.path());
+        assert_no_git_metadata(&first_measurements);
+
+        let second = crate::test_tempdir::TempDir::new().expect("temporary root");
+        project(second.path());
+        fs::create_dir_all(second.path().join(".git/hooks")).expect("git hooks");
+        fs::write(second.path().join(".git/config"), "x").expect("metadata");
+        fs::write(second.path().join(".git/hooks/hook"), "yz").expect("metadata");
+        fs::create_dir_all(second.path().join("src/.git")).expect("nested git directory");
+        fs::write(second.path().join("src/.git/inner"), "n").expect("metadata");
+        assert_eq!(measure(second.path()), first_measurements);
+
+        // The linked-worktree form: a regular file named `.git` at the
+        // project root is excluded like the directory — any entry with
+        // that name is Git metadata, whatever its type or content.
+        let worktree = crate::test_tempdir::TempDir::new().expect("temporary root");
+        project(worktree.path());
+        fs::write(
+            worktree.path().join(".git"),
+            "gitdir: /elsewhere/.git/worktrees/wt\n",
+        )
+        .expect("gitdir file");
+        let bare = crate::test_tempdir::TempDir::new().expect("temporary root");
+        project(bare.path());
+        let worktree_measurements = measure(worktree.path());
+        assert_no_git_metadata(&worktree_measurements);
+        assert_eq!(worktree_measurements, measure(bare.path()));
+    }
+
+    #[test]
     fn file_metrics_respects_gitignore_by_default_but_never_ignores_tracked_files() {
         let root = crate::test_tempdir::TempDir::new().expect("temporary root");
         let git = |args: &[&str]| {
@@ -1601,8 +1770,298 @@ mod tests {
         fs::write(root.join("with.md"), "# T\n**Status:** Plan\n").expect("write");
         fs::write(root.join("without.md"), "# T\nkein Status\n").expect("write");
         fs::write(root.join("ignored.txt"), "kein Status\n").expect("write");
-        assert_eq!(plans_without_status(root), 1);
-        assert_eq!(plans_without_status(&root.join("missing")), 0);
+        assert_eq!(plans_without_status(root).expect("plans read"), 1);
+        assert_eq!(
+            plans_without_status(&root.join("missing")).expect("a missing directory is zero"),
+            0
+        );
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_missing_plans_directory_is_a_successful_zero() {
+        let dir = crate::test_tempdir::TempDir::new().expect("a temporary directory");
+        let run = run_agent_rule(
+            AgentRule::PlanStatusLine,
+            None,
+            dir.path(),
+            "rules.plan.count",
+        )
+        .expect("a missing docs/plans directory stays zero");
+        assert_eq!(run.value.count, Some(0));
+    }
+
+    #[test]
+    fn an_unreadable_plan_is_an_error_not_a_skip() {
+        let dir = crate::test_tempdir::TempDir::new().expect("a temporary directory");
+        let plans = dir.path().join("docs").join("plans");
+        fs::create_dir_all(&plans).expect("plans directory");
+        // Invalid UTF-8 in a plan: the counter fails instead of skipping it.
+        fs::write(plans.join("a.md"), [0xff, 0xfe]).expect("an invalid plan");
+        let error = run_agent_rule(
+            AgentRule::PlanStatusLine,
+            None,
+            dir.path(),
+            "rules.plan.count",
+        )
+        .expect_err("an invalid UTF-8 plan fails closed");
+        assert!(!error.is_config, "{}", error.message);
+        assert!(error.message.contains("not UTF-8"), "{}", error.message);
+        // A `docs/plans` that is a file, not a directory, is a read error
+        // other than "missing" — it fails closed too, not zero.
+        let other = crate::test_tempdir::TempDir::new().expect("a temporary directory");
+        fs::create_dir_all(other.path().join("docs")).expect("docs directory");
+        fs::write(other.path().join("docs").join("plans"), "not a directory")
+            .expect("plans as a file");
+        let error = run_agent_rule(
+            AgentRule::PlanStatusLine,
+            None,
+            other.path(),
+            "rules.plan.count",
+        )
+        .expect_err("an unreadable plans directory fails closed");
+        assert!(
+            error.message.contains("cannot read docs/plans"),
+            "{}",
+            error.message
+        );
+    }
+
+    /// One empty commit with the given subject and dates, and an optional
+    /// second paragraph (the `Verify:` footer lives there).
+    fn history_commit(root: &Path, subject: &str, date: &str, body: Option<&str>) {
+        let mut command = Command::new("git");
+        command.args(["commit", "-q", "--allow-empty", "-m", subject]);
+        if let Some(body) = body {
+            command.args(["-m", body]);
+        }
+        let status = command
+            .current_dir(root)
+            .env("GIT_AUTHOR_NAME", "ratchet test")
+            .env("GIT_AUTHOR_EMAIL", "test@example.com")
+            .env("GIT_COMMITTER_NAME", "ratchet test")
+            .env("GIT_COMMITTER_EMAIL", "test@example.com")
+            .env("GIT_AUTHOR_DATE", date)
+            .env("GIT_COMMITTER_DATE", date)
+            .status()
+            .expect("git runs");
+        assert!(status.success(), "git commit {subject} failed");
+    }
+
+    /// A history either side of 2026-10-30: one unverified commit before the
+    /// window, one unverified and one verified after it.  No tag anywhere.
+    fn unverified_history() -> crate::test_tempdir::TempDir {
+        let dir = crate::test_tempdir::TempDir::new().expect("a temporary directory");
+        let status = Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(dir.path())
+            .status()
+            .expect("git runs");
+        assert!(status.success(), "git init failed");
+        history_commit(
+            dir.path(),
+            "before the window",
+            "2026-10-29T12:00:00 +0000",
+            None,
+        );
+        history_commit(
+            dir.path(),
+            "after the window",
+            "2026-10-31T12:00:00 +0000",
+            None,
+        );
+        history_commit(
+            dir.path(),
+            "after the window, verified",
+            "2026-11-01T12:00:00 +0000",
+            Some("Verify: cargo test"),
+        );
+        dir
+    }
+
+    #[test]
+    fn unverified_commits_count_only_the_unverified_ones_in_the_window() {
+        let dir = unverified_history();
+        let windowed = run_agent_rule(
+            AgentRule::UnverifiedCommits,
+            Some("2026-10-30"),
+            dir.path(),
+            "rules.unverified.count",
+        )
+        .expect("the window counts");
+        assert_eq!(windowed.value.count, Some(1));
+        // A date before every commit counts the whole history: both
+        // unverified commits, verified one excluded by its footer.
+        let whole = run_agent_rule(
+            AgentRule::UnverifiedCommits,
+            Some("2026-01-01"),
+            dir.path(),
+            "rules.unverified.count",
+        )
+        .expect("the whole history counts");
+        assert_eq!(whole.value.count, Some(2));
+        // A valid window after every commit is a successful zero, not an
+        // error — the empty result and the failed query stay apart.
+        let empty = run_agent_rule(
+            AgentRule::UnverifiedCommits,
+            Some("2027-01-01"),
+            dir.path(),
+            "rules.unverified.count",
+        )
+        .expect("an empty window counts as zero");
+        assert_eq!(empty.value.count, Some(0));
+    }
+
+    #[test]
+    fn unverified_commits_outside_a_repository_are_an_error_not_zero() {
+        let dir = crate::test_tempdir::TempDir::new().expect("a temporary directory");
+        let error = run_agent_rule(
+            AgentRule::UnverifiedCommits,
+            Some("2026-10-30"),
+            dir.path(),
+            "rules.unverified.count",
+        )
+        .expect_err("a history that cannot be read fails closed");
+        assert!(!error.is_config, "{}", error.message);
+        assert!(
+            error.message.contains("not a git repository"),
+            "{}",
+            error.message
+        );
+    }
+
+    #[test]
+    fn a_shallow_history_is_an_error_for_unverified_commits() {
+        let dir = unverified_history();
+        // The shallow boundary of a `--depth` clone, recorded in
+        // `.git/shallow` — the state `rev-parse --is-shallow-repository`
+        // reports and the counter refuses to count from.
+        let output = Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .current_dir(dir.path())
+            .output()
+            .expect("git runs");
+        assert!(output.status.success(), "git rev-parse HEAD failed");
+        let head = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        fs::write(dir.path().join(".git").join("shallow"), format!("{head}\n"))
+            .expect("the shallow file is written");
+        let error = run_agent_rule(
+            AgentRule::UnverifiedCommits,
+            Some("2026-10-30"),
+            dir.path(),
+            "rules.unverified.count",
+        )
+        .expect_err("a shallow history fails closed");
+        assert!(error.message.contains("shallow"), "{}", error.message);
+    }
+
+    #[test]
+    fn rule_file_name_outside_a_repository_is_an_error_not_zero() {
+        let dir = crate::test_tempdir::TempDir::new().expect("a temporary directory");
+        let error = run_agent_rule(
+            AgentRule::RuleFileName,
+            None,
+            dir.path(),
+            "rules.rule-file-name.count",
+        )
+        .expect_err("a tracked-file listing that cannot be read fails closed");
+        assert!(!error.is_config, "{}", error.message);
+        assert!(
+            error.message.contains("the tracked files cannot be read"),
+            "{}",
+            error.message
+        );
+        assert!(
+            error.message.contains("not a git repository"),
+            "{}",
+            error.message
+        );
+    }
+
+    #[test]
+    fn rule_file_name_in_an_empty_repository_is_a_successful_zero() {
+        let dir = crate::test_tempdir::TempDir::new().expect("a temporary directory");
+        let status = Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(dir.path())
+            .status()
+            .expect("git runs");
+        assert!(status.success(), "git init failed");
+        // A successful listing of an empty repository is a zero, not an
+        // error — the empty result and the failed query stay apart.
+        let empty = run_agent_rule(
+            AgentRule::RuleFileName,
+            None,
+            dir.path(),
+            "rules.rule-file-name.count",
+        )
+        .expect("an empty repository counts as zero");
+        assert_eq!(empty.value.count, Some(0));
+        assert_eq!(empty.value.items, Some(Vec::new()));
+        // And a staged misnamed rule file is found by the same listing.
+        fs::write(dir.path().join("Agents.md"), "# agents\n").expect("rule file");
+        let status = Command::new("git")
+            .args(["add", "Agents.md"])
+            .current_dir(dir.path())
+            .status()
+            .expect("git runs");
+        assert!(status.success(), "git add failed");
+        let misnamed = run_agent_rule(
+            AgentRule::RuleFileName,
+            None,
+            dir.path(),
+            "rules.rule-file-name.count",
+        )
+        .expect("the listing counts");
+        assert_eq!(misnamed.value.count, Some(1));
+        assert_eq!(misnamed.value.items, Some(vec!["Agents.md".to_string()]));
+    }
+
+    #[test]
+    fn gates_untouched_without_a_range_is_zero_but_a_failed_range_read_errors() {
+        let dir = crate::test_tempdir::TempDir::new().expect("a temporary directory");
+        let git = |args: &[&str]| {
+            let status = Command::new("git")
+                .args(args)
+                .current_dir(dir.path())
+                .status()
+                .expect("git runs");
+            assert!(status.success(), "git {args:?} failed");
+        };
+        git(&["init", "-q"]);
+        history_commit(dir.path(), "initial", "2026-10-30T12:00:00 +0000", None);
+        let run = |git_dir: &Path| {
+            run_agent_rule(
+                AgentRule::GatesUntouched,
+                None,
+                git_dir,
+                "rules.gates-untouched.count",
+            )
+        };
+        // No `origin/main` and no upstream: no range is selected, and the
+        // count stays zero — that is the specified no-range behaviour,
+        // not a failed measurement.
+        assert_eq!(
+            run(dir.path()).expect("no range counts").value.count,
+            Some(0)
+        );
+        // A selected range at the same commit is a successful empty read.
+        git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        assert_eq!(
+            run(dir.path()).expect("an empty range counts").value.count,
+            Some(0)
+        );
+        // The selected range can no longer be read (`HEAD` is unborn): the
+        // counter errors instead of reporting an empty range.
+        git(&["symbolic-ref", "HEAD", "refs/heads/unborn"]);
+        let error = run(dir.path()).expect_err("a failed range read fails closed");
+        assert!(!error.is_config, "{}", error.message);
+        assert!(
+            error
+                .message
+                .contains("git failed while reading commits in origin/main..HEAD"),
+            "{}",
+            error.message
+        );
     }
 }
