@@ -313,12 +313,18 @@ impl Selection<'_> {
 
     /// True when every pattern of the scope of the rule is ignored.
     ///
-    /// The patterns of the scope are the probe: a pattern that is covered by
-    /// an ignored pattern covers every path below it.  A pattern that is not
-    /// covered keeps its rule — a rule that runs when it should not is a
-    /// false red, a rule that does not run when it should is a false green.
+    /// Only **identical** patterns count as coverage: matching the text of a
+    /// scope pattern as a filename against an ignored glob proves nothing
+    /// about the paths the scope selects — with literal separators,
+    /// `src/*` matches the text `src/**` but not a deep file such as
+    /// `src/a/b.rs`.  When coverage is uncertain the rule runs: a rule that
+    /// runs when it should not is a false red, a rule that does not run when
+    /// it should is a false green, and an empty selection still fails closed
+    /// when the retained rules are none.
     fn ignored_scope(&self, rule: &Rule) -> bool {
-        rule.files.iter().all(|pattern| self.ignored(pattern))
+        rule.files
+            .iter()
+            .all(|pattern| self.ignore.iter().any(|glob| glob.glob().glob() == pattern))
     }
 }
 

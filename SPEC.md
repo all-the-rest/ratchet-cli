@@ -521,7 +521,13 @@ The default command is `check`.
 
 `--ignore` takes glob patterns of paths to exclude from the selection and from
 per-file metric measurements. A rule
-whose scope does not intersect the remaining paths is skipped. Ignoring a path
+whose scope does not intersect the remaining paths is skipped. When no paths
+are selected, a rule is skipped only when every pattern of its `files` scope
+is **identical** to an ignored pattern or to a fragment an ignored pattern
+compiles to by trailing-`/**` expansion (the fragments denote the same paths
+as the pattern they came from, by §3.7); coverage that is merely possible —
+matching the text of a scope pattern against another glob — retains the
+rule. Ignoring a path
 never turns a failing gate green: a rule that would have run on the ignored
 path still runs on the rest.
 

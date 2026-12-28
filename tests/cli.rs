@@ -4357,6 +4357,39 @@ fn a_rule_whose_whole_scope_is_ignored_is_skipped() {
 }
 
 #[test]
+fn uncertain_ignore_coverage_retains_the_rule() {
+    // `--ignore src/*` matches the text of the scope pattern `src/**`, but
+    // not deep paths such as `src/a/b.rs`: coverage is uncertain, so the
+    // rule runs — and its failure is not hidden behind the green rule.
+    let config = r#"[
+      {
+        "rules": {
+          "a": { "class": "c", "incident": "i", "unit": "u", "direction": "ceiling",
+                 "count": { "command": ["echo", "2"] },
+                 "files": ["src/**"] },
+          "b": { "class": "c", "incident": "i", "unit": "u", "direction": "ceiling",
+                 "count": { "command": ["echo", "1"] } }
+        }
+      }
+    ]"#;
+    let baseline = "{\n  \"version\": 1,\n  \"rules\": {\n    \"a\": { \"value\": 1 },\n    \"b\": { \"value\": 1 }\n  }\n}\n";
+    let repo = Repo::new(config, Some(baseline));
+    repo.write("src/a/b.rs", "deep");
+
+    let output = repo.run(&["check", "--ignore", "src/*"]);
+
+    assert_eq!(code(&output), 1, "{}", stderr(&output));
+    assert!(stdout(&output).contains("2 > 1"), "{}", stdout(&output));
+
+    // An identical ignore pattern covers the scope provably: the rule is
+    // skipped and only the green rule remains.
+    let output = repo.run(&["check", "--ignore", "src/**"]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert!(!stdout(&output).contains("2 > 1"), "{}", stdout(&output));
+}
+
+#[test]
 fn an_ignored_path_of_the_selection_leaves_nothing_to_run_on() {
     let config = r#"[
       {
