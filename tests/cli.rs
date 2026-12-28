@@ -4261,6 +4261,45 @@ fn a_check_that_ran_and_failed_counts_as_executed() {
     );
 }
 
+#[test]
+fn a_tier_floor_counts_distinct_rules_not_scope_results() {
+    // One rule producing two scope results: the floor of two is not met —
+    // a check is a rule, and per-scope results stay in the report without
+    // multiplying the rule (SPEC 3.3).
+    let scoped = r#"{"tiers":{"fast":{"floor":2}},"rules":{"m":{"class":"growth","incident":"test","unit":"bytes","direction":"ceiling","aggregate":"max","count":{"file_metrics":{"files":["**/*.java"],"metric":"size_bytes"}},"scopes":[{"id":"auth","description":"Auth","files":["src/auth/**"]},{"id":"legacy","description":"Legacy","files":["src/legacy/**"]}]}}}"#;
+    let baseline = r#"{"version":1,"rules":{"m":{"value":10,"scopes":{"auth":{"value":10},"legacy":{"value":10}}}}}"#;
+    let repo = Repo::plain(scoped, Some(baseline));
+    repo.write("src/auth/Login.java", "a");
+    repo.write("src/legacy/Old.java", "b");
+
+    let output = repo.run(&["check", "--format", "json"]);
+
+    assert_eq!(code(&output), 1, "{}", stderr(&output));
+    let report: Value = serde_json::from_str(&stdout(&output)).expect("the stdout is JSON");
+    assert_eq!(report["rules"].as_array().expect("rules").len(), 2);
+    assert!(
+        stderr(&output).contains("executed 1 check"),
+        "{}",
+        stderr(&output)
+    );
+    assert!(
+        stderr(&output).contains("the floor is 2"),
+        "{}",
+        stderr(&output)
+    );
+
+    // A second executed rule meets the floor of two distinct rules.
+    let with_second = r#"{"tiers":{"fast":{"floor":2}},"rules":{"m":{"class":"growth","incident":"test","unit":"bytes","direction":"ceiling","aggregate":"max","count":{"file_metrics":{"files":["**/*.java"],"metric":"size_bytes"}},"scopes":[{"id":"auth","description":"Auth","files":["src/auth/**"]},{"id":"legacy","description":"Legacy","files":["src/legacy/**"]}]},"b":{"class":"c","incident":"i","unit":"u","direction":"ceiling","count":{"command":["echo","1"]}}}}"#;
+    let baseline = r#"{"version":1,"rules":{"m":{"value":10,"scopes":{"auth":{"value":10},"legacy":{"value":10}}},"b":{"value":1}}}"#;
+    let repo = Repo::plain(with_second, Some(baseline));
+    repo.write("src/auth/Login.java", "a");
+    repo.write("src/legacy/Old.java", "b");
+
+    let output = repo.run(&["check", "--format", "json"]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+}
+
 // --- the path exclusion ------------------------------------------------------
 
 #[test]

@@ -687,9 +687,9 @@ pub fn check_with_ignore(
 /// The notes about the tiers that did not reach their floor.
 ///
 /// The floor is the minimum number of checks that must **execute** in the
-/// tier.  A check is a rule **or a drift gate** that runs in the tier: a
-/// check that ran and failed counts as executed — it fails anyway; a check
-/// that was never selected does not (SPEC 3.3).
+/// tier.  A check is a **rule** that runs in the tier (SPEC 3.3): a check
+/// that ran and failed counts as executed — it fails anyway; a check that
+/// was never selected does not.
 ///
 /// The floor of **every tier that runs** is enforced: with `--tier` that is
 /// the selected tier, without it every tier of the config — a tier that
@@ -726,13 +726,17 @@ pub fn tier_notes(config: &Config, selection: &Selection<'_>, report: &Report) -
 ///
 /// A drift gate is **not** a check (SPEC 3.3): the floor counts the rules,
 /// so that the check and the report — which runs no drift gate — evaluate
-/// the same set.
+/// the same set.  One rule counts **once**, however many per-scope results
+/// it produced: the results stay in the report, the floor counts distinct
+/// rule ids.
 fn executed_checks(report: &Report, tier: Tier) -> usize {
     report
         .rules
         .iter()
         .filter(|rule| rule.tier == Some(tier))
-        .count()
+        .map(|rule| rule.id.as_str())
+        .collect::<std::collections::BTreeSet<_>>()
+        .len()
 }
 
 /// The tiers that a run executes.
