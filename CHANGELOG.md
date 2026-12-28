@@ -145,3 +145,12 @@ block is written by `ratchet release`.
 ### Fixed
 
 - --locked in CI, issues-counter serialize round-trip, tear-pbt MSRV pin (#42)
+
+## [0.9.0] - 2026-12-17
+
+### Added
+
+- count source files over 600 lines (preset)
+- existing projects: run `ratchet baseline init` once — the new
+  `source-file-max-lines` preset rule is red (`missing-baseline`) until it
+  has a baseline

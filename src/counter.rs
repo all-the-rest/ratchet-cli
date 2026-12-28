@@ -534,6 +534,7 @@ fn run_file_metrics(
         metric,
         respect_gitignore: true,
         exclude: Vec::new(),
+        over: None,
     };
     run_file_metrics_with(&metrics, root, path, &[])
 }
@@ -1247,6 +1248,36 @@ mod tests {
     }
 
     #[test]
+    fn file_metrics_over_keeps_raw_measurements_and_filters_before_aggregation() {
+        let root = crate::test_tempdir::TempDir::new().expect("temporary root");
+        fs::write(root.path().join("exact.rs"), "line\n".repeat(600)).expect("600 lines");
+        fs::write(root.path().join("over.rs"), "line\n".repeat(601)).expect("601 lines");
+        let metrics = crate::config::FileMetrics {
+            files: vec!["*.rs".to_string()],
+            metric: FileMetric::LineCount,
+            respect_gitignore: false,
+            exclude: Vec::new(),
+            over: Some(600),
+        };
+        let result =
+            run_file_metrics_with(&metrics, root.path(), "test", &[]).expect("over metrics");
+        let measurements = result.value.measurements.expect("measurements");
+        assert_eq!(measurements.len(), 2);
+        assert_eq!(measurements[0].path, "exact.rs");
+        assert_eq!(measurements[0].value, 600);
+        assert_eq!(measurements[1].path, "over.rs");
+        assert_eq!(measurements[1].value, 601);
+        let config = crate::config::parse_config_str(
+            r#"{"rules":{"r":{"class":"c","incident":"i","unit":"u","direction":"ceiling","aggregate":"count","count":{"file_metrics":{"files":["*.rs"],"metric":"line_count","over":600}}}}}"#,
+        )
+        .expect("config");
+        let rule = config.rules.get("r").expect("rule");
+        let scoped = crate::check::scoped_counts(rule, &measurements).expect("scoped counts");
+        assert_eq!(scoped.entries.len(), 1);
+        assert_eq!(scoped.entries[0].2, 1);
+    }
+
+    #[test]
     fn file_metrics_excludes_custom_and_cli_globs_even_when_gitignore_is_disabled() {
         let root = crate::test_tempdir::TempDir::new().expect("temporary root");
         fs::write(root.path().join("keep.java"), "x").expect("keep");
@@ -1258,6 +1289,7 @@ mod tests {
             metric: FileMetric::SizeBytes,
             respect_gitignore: false,
             exclude: exclude.clone(),
+            over: None,
         };
         let ignore = crate::config::compile_globs(&["cli.java".to_string()], "test").expect("glob");
         let result =
@@ -1294,6 +1326,7 @@ mod tests {
             metric: FileMetric::SizeBytes,
             respect_gitignore: true,
             exclude: Vec::new(),
+            over: None,
         };
         let result = run_file_metrics_with(&metrics, root.path(), "test", &[]).expect("metrics");
         let measured: Vec<_> = result
@@ -1358,6 +1391,7 @@ mod tests {
             metric: FileMetric::SizeBytes,
             respect_gitignore: true,
             exclude: vec!["custom.java".to_string()],
+            over: None,
         };
         let ignore = crate::config::compile_globs(&["cli.java".to_string()], "test")
             .expect("valid ignore glob");

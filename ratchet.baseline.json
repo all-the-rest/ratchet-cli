@@ -32,6 +32,10 @@
     "rule-file-present": {
       "value": 1
     },
+    "source-file-max-lines": {
+      "value": 21,
+      "reason": "main #50 added scripts/target-gc.py (763 lines, over 600): count 20->21"
+    },
     "unverified-commits": {
       "value": 19
     }

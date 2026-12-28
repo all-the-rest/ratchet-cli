@@ -75,6 +75,28 @@ const AGENT_RULES_PRESET: &str = r#"
       "description": "the largest `AGENTS.md` in the tree, measured in lines; the paydown is a module-local `AGENTS.md` next to the code it describes",
       "count": { "file_metrics": { "files": ["**/AGENTS.md"], "metric": "line_count" } }
     },
+    "source-file-max-lines": {
+      "class": "a source file drifting into a monolith",
+      "incident": "prevention: no instance in this project yet — the operator keeps 600 lines as the maximum source-file length so a file is split before it becomes a monolith",
+      "unit": "source files over 600 lines",
+      "direction": "ceiling",
+      "aggregate": "count",
+      "description": "counts first-party source files of the common languages over 600 lines; a project may lower the limit or narrow the globs by redefining this rule",
+      "exclude": ["**/*.d.ts"],
+      "count": {
+        "file_metrics": {
+          "files": [
+            "**/*.ts", "**/*.tsx", "**/*.mts", "**/*.cts",
+            "**/*.js", "**/*.jsx", "**/*.mjs", "**/*.cjs",
+            "**/*.rs", "**/*.py", "**/*.go", "**/*.rb",
+            "**/*.java", "**/*.kt", "**/*.swift", "**/*.php",
+            "**/*.vue", "**/*.svelte"
+          ],
+          "metric": "line_count",
+          "over": 600
+        }
+      }
+    },
     "plan-status-line": {
       "class": "a plan without a state",
       "incident": "LuminaRust had six plan documents and no status line in two of them — 'done', 'planned' and 'recommendation' were indistinguishable",
@@ -462,6 +484,9 @@ pub struct FileMetrics {
     pub respect_gitignore: bool,
     /// Additional repository-relative globs excluded from measurements.
     pub exclude: Vec<String>,
+    /// Drop measurements at or below this threshold before aggregation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub over: Option<i64>,
 }
 
 impl Counter {
@@ -1480,7 +1505,7 @@ fn parse_counter(value: &Value, path: &str) -> Result<Counter, ConfigError> {
             let metrics = expect_object(&map["file_metrics"], &format!("{path}.file_metrics"))?;
             check_unknown(
                 metrics,
-                &["files", "metric", "respect_gitignore", "exclude"],
+                &["files", "metric", "respect_gitignore", "exclude", "over"],
                 &format!("{path}.file_metrics"),
             )?;
             let files = require_string_array(metrics, "files", &format!("{path}.file_metrics"))?;
@@ -1517,12 +1542,26 @@ fn parse_counter(value: &Value, path: &str) -> Result<Counter, ConfigError> {
             let exclude =
                 optional_string_array(metrics, "exclude", &format!("{path}.file_metrics"))?;
             compile_globs(&exclude, &format!("{path}.file_metrics.exclude"))?;
+            let over = match metrics.get("over") {
+                None => None,
+                Some(value) => {
+                    let over = expect_integer(value, &format!("{path}.file_metrics.over"))?;
+                    if over < 0 {
+                        return Err(ConfigError::new(
+                            format!("{path}.file_metrics.over"),
+                            "must not be negative",
+                        ));
+                    }
+                    Some(over)
+                }
+            };
             Ok(Counter::FileMetrics {
                 file_metrics: FileMetrics {
                     files,
                     metric,
                     respect_gitignore,
                     exclude,
+                    over,
                 },
             })
         }
@@ -2575,13 +2614,40 @@ mod tests {
     }
 
     #[test]
-    fn the_agent_rules_preset_merges_the_canonical_six() {
+    fn file_metrics_over_threshold_parses_and_is_validated() {
+        let config_with = |over: &str| {
+            format!(
+                r#"{{"rules":{{"r":{{"class":"growth","incident":"test","unit":"files","direction":"ceiling","aggregate":"count","count":{{"file_metrics":{{"files":["**/*.rs"],"metric":"line_count"{over}}}}}}}}}}}"#
+            )
+        };
+        let config = parse_config_str(&config_with(r#","over":600"#)).expect("over parses");
+        let file_metrics = match &config.rules["r"].count {
+            Counter::FileMetrics { file_metrics } => Some(file_metrics),
+            _ => None,
+        }
+        .expect("file_metrics counter");
+        assert_eq!(file_metrics.over, Some(600));
+
+        for invalid in [r#","over":-1"#, r#","over":600.5"#, r#","over":"600""#] {
+            let error =
+                parse_config_str(&config_with(invalid)).expect_err("invalid over is rejected");
+            assert_eq!(error.path, "rules.r.count.file_metrics.over");
+        }
+
+        let no_aggregate = r#"{"rules":{"r":{"class":"growth","incident":"test","unit":"files","direction":"ceiling","count":{"file_metrics":{"files":["**/*.rs"],"metric":"line_count","over":600}}}}}"#;
+        let error = parse_config_str(no_aggregate).expect_err("aggregate is still required");
+        assert_eq!(error.path, "rules.r.aggregate");
+    }
+
+    #[test]
+    fn the_agent_rules_preset_merges_the_canonical_seven() {
         let config = parse_config_str(r#"{ "preset": "agent-rules" }"#).expect("preset parses");
-        assert_eq!(config.rules.len(), 6);
+        assert_eq!(config.rules.len(), 7);
         for id in [
             "rule-file-name",
             "rule-file-present",
             "rule-file-max-lines",
+            "source-file-max-lines",
             "plan-status-line",
             "gates-untouched",
             "unverified-commits",
@@ -2590,6 +2656,26 @@ mod tests {
         }
         let present = &config.rules["rule-file-present"];
         assert_eq!(present.direction, Direction::Floor);
+
+        let source = &config.rules["source-file-max-lines"];
+        assert_eq!(source.direction, Direction::Ceiling);
+        assert_eq!(source.unit, "source files over 600 lines");
+        assert_eq!(source.aggregate, Some(Aggregate::Count));
+        assert_eq!(source.exclude, vec!["**/*.d.ts"]);
+        let file_metrics = match &source.count {
+            Counter::FileMetrics { file_metrics } => Some(file_metrics),
+            _ => None,
+        }
+        .expect("source-file-max-lines is a file_metrics rule");
+        assert_eq!(file_metrics.metric, FileMetric::LineCount);
+        assert_eq!(file_metrics.over, Some(600));
+        for extension in [
+            "ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs", "rs", "py", "go", "rb", "java",
+            "kt", "swift", "php", "vue", "svelte",
+        ] {
+            let pattern = format!("**/*.{extension}");
+            assert!(file_metrics.files.contains(&pattern), "{pattern} missing");
+        }
     }
 
     #[test]
@@ -2603,7 +2689,7 @@ mod tests {
             ]"#,
         )
         .expect("config parses");
-        assert_eq!(config.rules.len(), 7);
+        assert_eq!(config.rules.len(), 8);
         assert!(config.rules.contains_key("own-rule"));
     }
 

@@ -908,6 +908,61 @@ mod scoped_tests {
     }
 
     #[test]
+    fn over_with_max_keeps_the_longest_remaining_file_and_fails_on_an_empty_set() {
+        let config = |aggregate: &str, scopes: &str| {
+            let text = format!(
+                r#"{{"rules":{{"r":{{"class":"growth","incident":"test","unit":"lines","direction":"ceiling","aggregate":"{aggregate}","count":{{"file_metrics":{{"files":["src/*.txt"],"metric":"line_count","over":600}}}},"scopes":{scopes}}}}}}}"#
+            );
+            crate::config::parse_config_str(&text).expect("valid config")
+        };
+        let unscoped = config("max", "[]");
+        let rule = unscoped.rules.get("r").expect("rule");
+        let measurements = vec![
+            counter::Measurement {
+                path: "src/short.txt".into(),
+                value: 600,
+            },
+            counter::Measurement {
+                path: "src/long.txt".into(),
+                value: 750,
+            },
+        ];
+        let scoped = scoped_counts(rule, &measurements).expect("max counts the longest remaining");
+        assert_eq!(scoped.entries.len(), 1);
+        assert_eq!(scoped.entries[0].2, 750);
+
+        let only_short = vec![counter::Measurement {
+            path: "src/short.txt".into(),
+            value: 600,
+        }];
+        let error = scoped_counts(rule, &only_short).expect_err("empty filtered max fails");
+        assert_eq!(error.message, "the counter selected no files");
+
+        let with_scope = config(
+            "count",
+            r#"[{"id":"auth","description":"Auth","files":["src/auth/*.txt"]}]"#,
+        );
+        let scoped_rule = with_scope.rules.get("r").expect("rule");
+        let filtered_scope = vec![counter::Measurement {
+            path: "src/auth/short.txt".into(),
+            value: 600,
+        }];
+        let counted =
+            scoped_counts(scoped_rule, &filtered_scope).expect("all-filtered count scope is 0");
+        assert_eq!(counted.entries.len(), 1);
+        assert_eq!(counted.entries[0].2, 0);
+
+        let max_scope = config(
+            "max",
+            r#"[{"id":"auth","description":"Auth","files":["src/auth/*.txt"]}]"#,
+        );
+        let max_rule = max_scope.rules.get("r").expect("rule");
+        let error =
+            scoped_counts(max_rule, &filtered_scope).expect_err("empty filtered max scope fails");
+        assert_eq!(error.message, "scope selected no files");
+    }
+
+    #[test]
     fn ambiguity_is_decided_before_exclude() {
         // Two scopes of equal specificity tie on the path; the `exclude`
         // pattern would remove the measurement afterwards.  The assignment is
@@ -1197,6 +1252,10 @@ pub(crate) fn scoped_counts(
     let aggregate = rule.aggregate.ok_or_else(|| {
         counter::CounterError::config("config error: per-file measurements require an aggregate")
     })?;
+    let over = match &rule.count {
+        crate::config::Counter::FileMetrics { file_metrics } => file_metrics.over,
+        _ => None,
+    };
     if measurements.is_empty() {
         return Err(counter::CounterError::runtime(
             "the counter selected no files",
@@ -1301,16 +1360,26 @@ pub(crate) fn scoped_counts(
     }
     let mut entries = Vec::new();
     for (id, values) in groups {
-        if values.is_empty() {
+        let values: Vec<i64> = match over {
+            Some(threshold) => values
+                .into_iter()
+                .filter(|value| *value > threshold)
+                .collect(),
+            None => values,
+        };
+        if values.is_empty() && over.is_none() {
             continue;
         }
         let value = match aggregate {
             crate::config::Aggregate::Count => i64::try_from(values.len())
                 .map_err(|_| counter::CounterError::runtime("measurement count is too large"))?,
-            crate::config::Aggregate::Max => values
-                .into_iter()
-                .max()
-                .ok_or_else(|| counter::CounterError::runtime("scope selected no files"))?,
+            crate::config::Aggregate::Max => values.into_iter().max().ok_or_else(|| {
+                counter::CounterError::runtime(if id.is_none() {
+                    "the counter selected no files"
+                } else {
+                    "scope selected no files"
+                })
+            })?,
         };
         let description = id
             .as_ref()
