@@ -44,8 +44,11 @@ pub const PRESET_NAMES: &str = "\"agent-rules\"";
 ///
 /// `unverified-commits` carries no epoch here: the count over the whole
 /// history still catches every new commit without a footer, because the
-/// number only grows. A project that releases tags can narrow the window by
-/// overriding the rule with a `since` date.
+/// number only grows. It therefore ships with `"baseline": "fixed"` (#52):
+/// a monotonic count can never fall below its baseline, so `auto`-tightening
+/// can never fire, and `fixed` lets `baseline raise` move it when a new
+/// unverified commit lands. A project that releases tags can narrow the
+/// window by overriding the rule with a `since` date.
 const AGENT_RULES_PRESET: &str = r#"
 {
   "name": "agent-rules (preset)",
@@ -118,6 +121,7 @@ const AGENT_RULES_PRESET: &str = r#"
       "incident": "eight repositories carry a `Verify:` footer in 20 of 20 commits while ai-10-usd carries it in 3 of 20 — the convention exists, the enforcement does not",
       "unit": "commits without a `Verify:` footer",
       "direction": "ceiling",
+      "baseline": "fixed",
       "description": "counts the commits of the history whose message has no `Verify:` line; a project with tagged releases narrows the window with `since`",
       "count": { "agent_rule": "unverified-commits" }
     }
@@ -2656,7 +2660,6 @@ mod tests {
         }
         let present = &config.rules["rule-file-present"];
         assert_eq!(present.direction, Direction::Floor);
-
         let source = &config.rules["source-file-max-lines"];
         assert_eq!(source.direction, Direction::Ceiling);
         assert_eq!(source.unit, "source files over 600 lines");
@@ -2676,6 +2679,8 @@ mod tests {
             let pattern = format!("**/*.{extension}");
             assert!(file_metrics.files.contains(&pattern), "{pattern} missing");
         }
+        let unverified = &config.rules["unverified-commits"];
+        assert_eq!(unverified.baseline_mode, BaselineMode::Fixed);
     }
 
     #[test]
