@@ -45,6 +45,10 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ env.RELEASE_TAG }}
+          # Full history: the verify job's self-gate runs the history
+          # counters, which fail closed on a shallow checkout (#53) —
+          # the same reason the release job below fetches fully.
+          fetch-depth: 0
 
       - name: Install Node.js
         # The JavaScript config is evaluated by node; without it the eight
