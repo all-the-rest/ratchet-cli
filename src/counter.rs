@@ -1411,6 +1411,7 @@ mod tests {
             let metrics = crate::config::FileMetrics {
                 files: vec!["**/*".to_string()],
                 metric: FileMetric::SizeBytes,
+                over: None,
                 respect_gitignore: false,
                 exclude: Vec::new(),
             };
