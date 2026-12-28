@@ -164,3 +164,7 @@ block is written by `ratchet release`.
   never fire and `baseline raise` was refused out of the box. Consumers that
   copied the preset rule into their config to flip the mode can remove the
   copy after upgrading; the recorded baseline value is unaffected.
+
+- count the unverified-commits `since` date window, and fail closed on an
+  unreadable git history instead of a silent zero — the false green is gone
+  (#53) (agent-rules)
