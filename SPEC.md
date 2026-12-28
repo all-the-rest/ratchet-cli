@@ -114,6 +114,15 @@ objects. Multiple objects are merged; a later object overrides an earlier one
 for the same rule id. A single config object at the root is accepted as
 shorthand for a one-element array.
 
+**Merging is not deep.** A preset is merged first, then the object's own
+fields (§3.8). A later entry replaces an earlier one **wholesale** under its
+key: `rules` by id, `generated` by `path`, `verify` by `name` (a duplicate
+name within a single array is rejected), and `tiers` by
+tier. The one exception is `release`, which merges **field-wise** (`steps`
+by kind; a present `version` replaces the earlier one whole). A later rule
+does not inherit fields an earlier rule carried — it carries its own
+`class`, `incident`, `unit`, `direction` and `count`.
+
 ```jsonc
 [
   {
@@ -158,6 +167,7 @@ shorthand for a one-element array.
 | `generated` | array | drift-gate entries (see §7) |
 | `verify` | array | pre-release checks (see §15) |
 | `rules` | object | rule id → rule object (see 3.2) |
+| `baseline` | string | the baseline file's path (default `ratchet.baseline.json` next to the config; see §2) |
 | `release` | object | the release step and the changelog (see §16) |
 
 ### 3.2 Rule object fields
@@ -290,9 +300,9 @@ raw bytes. Line count treats CRLF as one terminator, handles CR and LF, returns
 zero for an empty file and adds no phantom line after a trailing terminator.
 Maximum line length counts Unicode scalar values excluding terminators. The
 walk is deterministic. A matching symbolic-link file is refused; an unmatched
-symbolic-link file is ignored. Symbolic-link directories are refused rather
-than traversed, so selected files cannot be silently omitted or read outside
-the repository tree.
+symbolic-link file is ignored. Symbolic-link directories are **skipped** and
+never traversed — files behind them are not measured, and nothing is read
+outside the repository tree through them.
 
 Ignored paths are excluded by Git's ignore rules by default; set
 `respect_gitignore: false` to measure them. The per-counter `exclude` list and
@@ -337,6 +347,17 @@ ambiguity check happen **before** `exclude`: an excluded path is still
 assigned, so an ambiguous scope configuration surfaces even when every
 ambiguous path is excluded. The rule-level `description` labels the global
 fallback.
+
+**Filtering order.** Four lists filter paths, and their order matters. For a
+`file_metrics` rule: `file_metrics.files` selects the candidates; then the
+counter's own `exclude`, the CLI `--ignore` patterns and (by default) Git's
+ignore rules remove candidates **before** scope assignment — such a path
+never reaches a scope, so it cannot make a scope non-empty, and no ambiguity
+surfaces through it. Scope assignment runs next; the rule-level `exclude`
+removes assigned measurements **after** assignment — a scope whose files
+all fall to the rule `exclude` is not stale, and an ambiguity among excluded
+paths still surfaces. The rule-level `files` is a selection scope of the run
+(§5.2), not a measurement filter.
 
 ### 3.5 Unknown fields
 
